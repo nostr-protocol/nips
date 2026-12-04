@@ -6,7 +6,7 @@ Tabula Rasa
 
 `draft` `optional`
 
-This NIP is a counter-proposal to NIP-XX ([#2566](https://github.com/nostr-protocol/nips/pull/2566)) and is stacked on top of it. It assumes we fork. A binary protocol runs beside the current JSON protocol for a fixed overlap period. After a fixed cutoff date, the JSON protocol and every event signed with secp256k1 are dropped. Nothing in this design puts post-quantum data into JSON events, because many relay operators won't upgrade anyways, so anything we would be doing is useless for most of nostr.
+This NIP is a counter-proposal to NIP-XX ([#2566](https://github.com/nostr-protocol/nips/pull/2566)) and is stacked on top of it. It assumes we fork. A binary protocol runs beside the current JSON protocol for a fixed overlap period. After a fixed cutoff date, the JSON protocol and every event signed with secp256k1 alone are dropped. Nothing in this design puts post-quantum data into JSON events, because many relay operators won't upgrade anyways, so anything we would be doing is useless for most of nostr.
 
 Byte layouts are concrete so they can be criticized. Registry numbers are placeholders until assigned.
 
@@ -20,7 +20,7 @@ NIP-XX avoids a flag day by keeping the secp256k1 signature authoritative on leg
 2. The npub binding only protects clients that pinned it before the break. The key-state event in Phases 1 and 2 is published under the npub and signed with secp256k1. A client that first sees the account after the break can't tell the real binding from a forged one.
 3. Phase 3 needs relay changes anyway. Every relay that should stay safe after the break has to verify ML-DSA signatures, store key states and enforce `seq`. Operators have to deploy new code in either design. The only choice is whether that code speaks a new protocol or a set of exceptions on the old one.
 4. Extending legacy events doesn't work in practice. Many legacy relays reject events whose JSON contains keys they don't know. Tags avoid that, but tags then carry 3.2 KB base64 signatures and 12 KB attestations, and the [measurements linked in the #2566 thread](https://github.com/nostr-protocol/nips/pull/2566#issuecomment-7374176452) show one of four test relays already rejecting the 12.2 KB kind 10203 event on size.
-5. A soft migration has no end. While a secp256k1 signature counts anywhere, legacy clients accept forgeries, and nobody can say when it's safe to stop accepting them. A cutoff date fixed in advance is the only point where the old signatures stop counting.
+5. A soft migration has no end. While a secp256k1 signature counts on its own anywhere, legacy clients accept forgeries, and nobody can say when it's safe to stop accepting them. A cutoff date fixed in advance is the only point where the old signatures stop counting.
 6. Every implementation changes anyway. Keys, signatures, identities and encryption all change, so every client, signer and relay ships new code. Once compatibility is gone, keeping the old format's problems buys nothing: JSON canonicalization for ids, hex everywhere, untyped tags, relay hints signed into events, and follow lists that two devices overwrite.
 
 The cost: for the overlap period, clients publish everything twice, and accounts that don't link before the cutoff lose their history. Section 9 describes both.
@@ -30,6 +30,7 @@ The cost: for the overlap period, clients publish everything twice, and accounts
 - Hard fork with a dual-protocol overlap and a cutoff, instead of three phases on unmodified relays.
 - Binary encoding everywhere. No hex, no base64, no JSON.
 - The identity is a hash of an inception record with a threshold of root keys and a mandatory pre-rotation commitment, not a hash of one root key.
+- Every key is hybrid: at least one classical and at least one post-quantum algorithm, and every one of them signs.
 - Hot keys expire after at most one year. That bounds how long a stale key state stays usable for a client that has never seen the account.
 - The key state carries no KEM keys. Devices publish their own KEM keys, signed by their hot key, so the cold root isn't needed every time a prekey rotates.
 - Tags are replaced by typed sections: directives for relays, typed references for indexing, schema-defined fields for applications, and segmented content.
@@ -48,7 +49,7 @@ H(label, data) = SHA-256(len(label) ‖ label ‖ data)     // len is one byte, 
 
 The length byte keeps labels prefix-free, so `nostr/key` and `nostr/keys` can't collide.
 
-Signatures use the context string parameter of FIPS 204 and FIPS 205 (up to 255 bytes) for the label. The signed message is always a 32-byte digest.
+Post-quantum signatures use the context string parameter of FIPS 204 and FIPS 205 (up to 255 bytes) for the label. Classical algorithms have no context parameter, so they sign `H(label, digest)` instead. The digest is always 32 bytes.
 
 | Label | Used for |
 |---|---|
@@ -80,31 +81,47 @@ A decoder MUST reject any input that its encoder would not produce byte for byte
 
 ### 2.3 Algorithms
 
-| Id | Algorithm | Role | Public key | Signature or ciphertext |
-|---|---|---|---|---|
-| 1 | ML-DSA-44 (FIPS 204) | hot | 1,312 B | 2,420 B |
-| 2 | ML-DSA-87 (FIPS 204) | root | 2,592 B | 4,627 B |
-| 3 | SLH-DSA-SHA2-128s (FIPS 205) | root | 32 B | 7,856 B |
-| 4 | FN-DSA-512 (FIPS 206) | hot, reserved until FIPS 206 is final | 897 B | up to 666 B |
-| 16 | X-Wing (ML-KEM-768 + X25519) | KEM | 1,216 B | 1,120 B |
+| Id | Algorithm | Family | Role | Public key | Signature or ciphertext |
+|---|---|---|---|---|---|
+| 1 | ML-DSA-44 (FIPS 204) | post-quantum | hot | 1,312 B | 2,420 B |
+| 2 | ML-DSA-87 (FIPS 204) | post-quantum | root | 2,592 B | 4,627 B |
+| 3 | SLH-DSA-SHA2-128s (FIPS 205) | post-quantum | root | 32 B | 7,856 B |
+| 4 | FN-DSA-512 (FIPS 206) | post-quantum | hot, reserved until FIPS 206 is final | 897 B | up to 666 B |
+| 5 | BIP-340 Schnorr on secp256k1 | classical | hot, root | 32 B | 64 B |
+| 6 | Ed25519 (RFC 8032) | classical | hot, root | 32 B | 64 B |
+| 7 | ECDSA on P-256 with SHA-256 (FIPS 186-5) | classical | hot, root | 33 B | 64 B |
+| 16 | X-Wing (ML-KEM-768 + X25519) | hybrid | KEM | 1,216 B | 1,120 B |
 
-The recommended root algorithm is SLH-DSA-SHA2-128s. It depends only on hash functions, a different assumption from the lattice-based hot keys. If ML-DSA breaks, the roots can still revoke every hot key and move to another algorithm. ML-DSA-87 is allowed as a second root inside a threshold.
+Every signing key, root or hot, is hybrid, and a signature is valid only if every component verifies. A forger has to break both families. The classical half protects against a break of the post-quantum schemes, which are much younger, and the post-quantum half protects against Shor's algorithm. The classical half adds 64 bytes per signature.
 
-Performance doesn't drive any of these choices. ML-DSA-44 signs slower than BIP-340 Schnorr and verifies faster: with liboqs against libsecp256k1, signing takes 34.3 µs against 11.2 µs, and verification 11.6 µs against 21.3 µs.
+```text
+Component = alg u8 ‖ pk bytes
+Key       = list<Component>      // sorted by alg, no duplicates
+Sig       = list<bytes>          // one signature per component, in the same order
+```
+
+- A Key MUST contain at least one classical and at least one post-quantum component, and every component MUST use an algorithm registered for the key's role. More than two components are allowed, for example SLH-DSA, ML-DSA-87 and Ed25519 in one root key.
+- Every component signs the same digest with the same label (section 2.1).
+- A key can't be split. `key_id` and the inception record commit to the whole Key, so the signature of one component alone matches no key.
+- Ed25519 signatures are verified under the ZIP-215 rules, and ECDSA signatures MUST have a low S value. Otherwise two relays could disagree about the same signature.
+- The KEM is hybrid too. X-Wing holds as long as either ML-KEM-768 or X25519 does.
+
+The recommended root key is SLH-DSA-SHA2-128s with a classical component. SLH-DSA depends only on hash functions, a different assumption from the lattice-based hot keys. If ML-DSA breaks, the roots can still revoke every hot key and move to another algorithm. The classical component can live on a hardware token, since most tokens sign with Ed25519 or P-256 but not with SLH-DSA. The recommended hot key is BIP-340 with ML-DSA-44.
+
+Performance doesn't drive any of these choices. A hybrid key runs both algorithms. With liboqs and libsecp256k1, ML-DSA-44 signs in 34.3 µs and verifies in 11.6 µs, against 11.2 µs and 21.3 µs for BIP-340, so a BIP-340 + ML-DSA-44 signature takes about 46 µs to make and 33 µs to check.
 
 ### 2.4 Registries
 
 Kinds, classes, algorithms, relations, target types, segment types, global field numbers, directives, frame types and reason codes all live in one registry file in the spec repository. A number is assigned when its NIP merges. Numbers are never reused. There is no experimental range on the public network; experiments run on private relays.
 
-Relays need a registry update only to accept a new directive type, because they reject directives they don't know (section 4.4). Unknown kinds, relations, target types and fields need no relay update (sections 4.5 and 5).
+Relays need a registry update only to accept a new directive type (section 4.4) or a new signature algorithm. Relays and clients MUST implement every registered signature algorithm that isn't reserved, so the algorithms a user picks never limit which relays accept their events. Unknown kinds, relations, target types and fields need no relay update (sections 4.5 and 5).
 
 ## 3. Identity
 
 ### 3.1 Root sets and inception
 
 ```text
-RootKey       = alg u8 ‖ pk bytes
-RootSet       = threshold u8 ‖ keys list<RootKey>
+RootSet       = threshold u8 ‖ keys list<Key>
 Establishment = roots RootSet ‖ next u8[32]
 
 next = H("nostr/next", encoding of the next RootSet)
@@ -112,7 +129,7 @@ nid  = H("nostr/id", encoding of Establishment[0])
 ```
 
 - `Establishment[0]` is the inception record. The 32-byte `nid` is the permanent identity. It appears as `author` in every event and as the target of every reference to the account.
-- `threshold` MUST be between 1 and the number of keys. Every key MUST use a root-role algorithm.
+- `threshold` MUST be between 1 and the number of keys. Every key MUST be a hybrid key valid for the root role (section 2.3).
 - `next` is required. The next root set stays offline and unpublished until it is used. Someone who steals the current roots can't rotate them, because they don't know the next set.
 - A rotation appends `Establishment[i]`. It is valid only if `H("nostr/next", Establishment[i].roots) == Establishment[i-1].next`.
 
@@ -128,7 +145,7 @@ A 2-of-3 root set (hardware key, paper backup, social recovery) is the recommend
 ### 3.2 Seeds
 
 - Every seed is 32 bytes from a CSPRNG. No key is ever derived from a legacy `nsec` or from a legacy NIP-06 mnemonic. The link record in section 9 proves continuity with the old key instead.
-- Keys are derived with HKDF-SHA256 using the seed and the label as `info`, expanded to the seed length the algorithm's key generation takes.
+- Each key component is derived with HKDF-SHA256 from the seed, with `info` set to the label followed by the component's `alg` byte, expanded to the seed length the algorithm's key generation takes.
 - The next root set SHOULD come from a separate seed, stored separately. If both sets come from one seed, pre-rotation protects against a leaked root key but not against a leaked seed.
 - Hot keys are generated on the device that uses them. Their secret keys never leave that device.
 
@@ -137,7 +154,7 @@ Bech32 display forms: `nid1…` for an identity and `nseed1…` for a seed.
 ### 3.3 Key state
 
 ```text
-HotKey       = alg u8 ‖ pk bytes ‖ not_after u64 ‖ kinds list<uvar>
+HotKey       = key Key ‖ not_after u64 ‖ kinds list<uvar>
 RetiredKey   = HotKey ‖ retired_at u64
 RetiredKeys  = list<RetiredKey>
 
@@ -151,11 +168,11 @@ StateBody =
   compromised     list<u8[8]>           // key ids
   retired         list<u8[32]>          // hashes of RetiredKeys lists
 
-RootSig     = index u8 ‖ sig bytes      // index into the current root set
+RootSig     = index u8 ‖ sig Sig        // index into the current root set
 SignedState = StateBody ‖ list<RootSig>
 
 state_id = H("nostr/state", StateBody)
-key_id   = first 8 bytes of H("nostr/key", alg ‖ pk)
+key_id   = first 8 bytes of H("nostr/key", encoding of the Key)
 ```
 
 - The current root set is the root set of the last establishment. At least `threshold` distinct roots sign `state_id` with context `nostr/state`. Signatures are sorted by `index`.
@@ -170,8 +187,9 @@ A client or relay MUST check, in order:
 
 1. `H("nostr/id", establishments[0]) == nid`.
 2. Every rotation matches the `next` commitment before it.
-3. The signatures meet the threshold of the current root set.
-4. Every hot key uses a hot-role algorithm, respects the `not_after` limit, and has a unique `key_id`.
+3. Every root key and hot key is a hybrid key valid for its role (section 2.3).
+4. The signatures meet the threshold of the current root set.
+5. Every hot key respects the `not_after` limit and has a unique `key_id`.
 
 States are ordered by the pair `(number of establishments, seq)`. A state with a lower pair than the cached one is ignored. Ordering on establishments first means a thief holding an old root set can't override a rotation by publishing a higher `seq`. `prev` gives each state a hash link to its predecessor for audits. Gaps are allowed, because a client may miss states.
 
@@ -231,21 +249,21 @@ The id is never sent. Receivers compute it from the body, which removes the "id 
 ### 4.2 Signature and wire form
 
 ```text
-EventSig = key_id u8[8] ‖ sig bytes          // Sign(hot key, id, context "nostr/event")
+EventSig = key_id u8[8] ‖ sig Sig            // every component signs id, context "nostr/event"
 Locator  = ref_index uvar ‖ urls list<utf8>
 Event    = body bytes ‖ EventSig ‖ locators list<Locator>
 ```
 
 <picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="https://cherry.cyberguy.fyi/b9dc3760bc26998e96247455cae02d245405b8a3251b273f7158a35d2411aa83.svg">
-  <source media="(max-width: 600px)" srcset="https://cherry.cyberguy.fyi/a1a3593ab36800254e845542c3944586ba31fa8f860a56c51f3e5844dc5ca2c7.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="https://cherry.cyberguy.fyi/c50bc7532c0b598f5c65958fa657a883f1834fc93451b429cb34a530c038590d.svg">
-  <img alt="An event on the wire. The body is six sections. Relays enforce and index the header, directives and refs; for fields, private and content they only check the encoding. The id is H(&quot;nostr/event&quot;, body). key_id and sig follow the body, and the signature covers the id. Locators come last and are not signed, so relays may update them." src="https://cherry.cyberguy.fyi/4043848185db2e15946f8729cf26299ea21a6d57780de2889769bd726e7f7495.svg">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="https://cherry.cyberguy.fyi/c9148a21da6b0a8a32ff60ead667ed479f11fc81d305ec7514e576ebd8ec5327.svg">
+  <source media="(max-width: 600px)" srcset="https://cherry.cyberguy.fyi/519d53fa5baa8ad2e49fa51df67529c0b46e3bba8d972209e04331a62a6a1303.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="https://cherry.cyberguy.fyi/3e9d00d88a794765472db796ca5cfae01ac68bf8febe6940a62a4c9f415fa1b1.svg">
+  <img alt="An event on the wire. The body is six sections. Relays enforce and index the header, directives and refs; for fields, private and content they only check the encoding. The id is H(&quot;nostr/event&quot;, body). key_id and sig follow the body: sig holds a classical and a post-quantum signature, and each covers the id. Locators come last and are not signed, so relays may update them." src="https://cherry.cyberguy.fyi/155ee3ab6c4d6c9fc8ab287614fe479e53a4f719fe8b8e345d7660eec6a15f36.svg">
 </picture>
 
-The algorithm comes from the hot key's entry in the key state. Moving to a new signature algorithm changes key states, not the event format.
+The algorithms come from the hot key's entry in the key state, never from the event. Moving to a new signature algorithm changes key states, not the event format.
 
-An anonymous event has `author` set to 32 zero bytes, `key_id` set to 8 zero bytes, and an empty signature. Section 7 says where anonymous events are used.
+An anonymous event has `author` set to 32 zero bytes, `key_id` set to 8 zero bytes, and an empty `sig` list. Section 7 says where anonymous events are used.
 
 ### 4.3 Classes
 
@@ -400,7 +418,7 @@ On `EVENT`, a relay MUST:
 1. Decode the body under the canonical rules in section 2.2, and reply `invalid` on failure.
 2. If `author` is 32 zero bytes, the event is anonymous. Reject it with `invalid` if its class is replaceable or addressable, then skip to step 5. Otherwise load the author's key state. If the relay has none, reply `unknown-author`. The client then sends `STATE` and retries.
 3. Find `key_id` among the hot keys, then in the retired-key lists the state names. If the key isn't found and the relay lacks one of those lists, reply `unknown-key`. The client then sends `RETIRED_KEYS` and retries. Reject with `key-not-valid` if the key isn't found at all, if it is compromised, if `created_at` is later than `not_after` (or `retired_at` for a retired key), or if `kind` isn't in the key's `kinds` list.
-4. Verify the signature over the computed id.
+4. Verify every component signature over the computed id.
 5. Reject with `unknown-directive` if the event carries a directive type the relay doesn't know, then enforce every known directive.
 6. Store the event according to its class, and index its refs.
 
@@ -449,7 +467,7 @@ flowchart TD
 
 When a newer key state marks a key compromised, the relay deletes every event that key signed.
 
-The relay needs no kind schemas or field definitions to do any of this, and needs a registry update only for new directive types.
+The relay needs no kind schemas or field definitions to do any of this, and needs a registry update only for new directive types and signature algorithms.
 
 ## 6. Transport
 
@@ -628,7 +646,7 @@ There is no login. A relay learns who a client is only from the signed events th
 
 - Accounts have no static KEM key. NIP-44 between long-lived keys has no forward secrecy, and a post-quantum KEM doesn't fix that.
 - Each device publishes key packages signed by its hot key. They contain X-Wing init keys, and the device rotates them without the cold roots.
-- Direct messages and groups run MLS (Marmot), with an X-Wing-based ciphersuite and ML-DSA credentials. Each credential is bound to the `nid` through the hot key certificate in the key state. A companion spec defines the details.
+- Direct messages and groups run MLS (Marmot), with an X-Wing-based ciphersuite and the device's hybrid hot key as its signature key. Each credential is bound to the `nid` through the hot key certificate in the key state. A companion spec defines the details.
 - MLS messages are anonymous events (section 4.2). MLS already authenticates the sender inside the ciphertext, so an outer signature would only tell the relay who sent the message. Relays MAY require a `pow` directive on anonymous events to limit spam. Anonymous events SHOULD carry an `expiration` directive, because nobody can delete them.
 - Encrypted messages never point at a recipient's or member's nid. Each message carries one ref with relation `deliver` and a Mailbox target. Group messages use a mailbox tag exported from the group's MLS secrets with the label `nostr/mailbox`. The tag changes every epoch, so outsiders can't link messages across epochs or tell which group a message belongs to. Members subscribe to the current tag.
 - A key package carries a random mailbox tag for first contact. Welcome messages are delivered to that tag. Anyone who fetches the key package can count the Welcomes its owner receives, but can't read them.
@@ -737,10 +755,10 @@ sequenceDiagram
 ## 9. Migration
 
 <picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="https://cherry.cyberguy.fyi/c829f1cfa1b498708ecd03ab4f4b5bc4069e2ed44c1629eba0df0da6b6124be2.svg">
-  <source media="(max-width: 600px)" srcset="https://cherry.cyberguy.fyi/1a9cecd0963672810f0c06a3487c8e201e6e1cef7fcf69756f00ec7638c01b0a.svg">
-  <source media="(prefers-color-scheme: dark)" srcset="https://cherry.cyberguy.fyi/6efe107672eabe49a85c7bcfba1c0c703a7cb5a5e26a586ee095695fd0201eba.svg">
-  <img alt="The migration on two boundaries, T0 and T_cut. Before T0, legacy relays carry JSON events signed with secp256k1 and clients use legacy only. During the overlap, binary relays carry binary events signed with ML-DSA beside legacy relays, clients publish to both, and link records are signed by both keys and timestamped in Bitcoin. After T_cut, clients ignore legacy relays and read binary only, and new links are ignored." src="https://cherry.cyberguy.fyi/a270c2246f435724e43522e7dcacaab6536944ae655adbbcb78afd5862aac161.svg">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="https://cherry.cyberguy.fyi/320a114397a5d7ffe11fcc28abd6e60ffa4454157ee2e3bcd2bfa7bb38b8895c.svg">
+  <source media="(max-width: 600px)" srcset="https://cherry.cyberguy.fyi/2a62be4710787f6705562c15c1b8a447041dfedb5c15c5ab49d4b431951250aa.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="https://cherry.cyberguy.fyi/6bcb8e4601951c71c5b00f65ac0c651b160913314db330bd2cd86b5650067c67.svg">
+  <img alt="The migration on two boundaries, T0 and T_cut. Before T0, legacy relays carry JSON events signed with secp256k1 and clients use legacy only. During the overlap, binary relays carry binary events signed with a classical and a post-quantum algorithm together beside legacy relays, clients publish to both, and link records are signed by both keys and timestamped in Bitcoin. After T_cut, clients ignore legacy relays and read binary only, and new links are ignored." src="https://cherry.cyberguy.fyi/9259035bcf73cefabcb2dc2f364eb1079c11bca72f0a0b3930cf598a85c7f6b3.svg">
 </picture>
 
 ### 9.1 Overlap
@@ -837,10 +855,10 @@ These are estimates for a 280-byte note with no tags, not measurements.
 |---|---|
 | Legacy JSON, Schnorr | ~610 |
 | NIP-XX: JSON plus base64 ML-DSA-44 tag | ~3,890 |
-| Binary, ML-DSA-44 | ~2,760 |
-| Binary, FN-DSA-512 | ~1,010 |
+| Binary, BIP-340 + ML-DSA-44 | ~2,830 |
+| Binary, BIP-340 + FN-DSA-512 | ~1,080 |
 
-A key state with 30 hot keys and one SLH-DSA root is about 48 KB. With a 2-of-3 SLH-DSA root set it is about 56 KB, because two root signatures are attached. NIP-XX estimates 61 to 65 KB in base64.
+A key state with 30 BIP-340 + ML-DSA-44 hot keys and one SLH-DSA + BIP-340 root is about 49 KB. With a 2-of-3 root set of such keys it is about 57 KB, because two root signatures are attached. NIP-XX estimates 61 to 65 KB in base64.
 
 ## 11. Open questions
 
@@ -850,3 +868,4 @@ A key state with 30 hot keys and one SLH-DSA root is about 48 KB. With a 2-of-3 
 4. When hot keys move from ML-DSA-44 to FN-DSA-512 once FIPS 206 is final.
 5. Where clients get Bitcoin block headers to verify OpenTimestamps proofs.
 6. How relays advertise limits (ref count per event, event size, required PoW), the job NIP-11 does today.
+7. Whether the classical requirement stays once a quantum computer breaks every registered classical algorithm, when the classical half adds bytes and no security.
