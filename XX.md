@@ -43,9 +43,11 @@ Security levels differ by tier on purpose: long-lived, non-rotatable anchors get
 | Role | Default | Additional / Reserved |
 | --- | --- | --- |
 | `pq_id` | SHA-256 (fixed) | — |
-| Cold Root Key | `slh-dsa-sha2-256s` | *(future, e.g., a SHRINCS-style semi-stateful scheme once standardized)* |
-| Hot Signing Key | `schnorr-secp256k1` | `ml-dsa-44` *(supported now for opt-in PQ signing; mandatory after sunset)* |
-| Encryption Key (KEM) | `x-wing` | HQC hybrid *(reserved once HQC is FIPS-standardized)* |
+| Cold Root Key | `slh-dsa-sha2-256s` | — |
+| Hot Signing Key | `schnorr-secp256k1` | `ml-dsa-44` *(supported now for opt-in PQ signing; mandatory after sunset)*; optional higher tiers (`ml-dsa-65` / `ml-dsa-87`) |
+| Encryption Key (KEM) | `x-wing` | Optional Category 5 `ML-KEM-1024` hybrid; HQC hybrid *(reserved once HQC is FIPS-standardized)* |
+
+**Parameter-level flexibility:** Because every Hot Signing Key and Encryption Key carries an explicit `alg` tag, users or organizations with stricter compliance bars (such as CNSA 2.0 or ASD ISM) can opt into higher parameter levels within the same standardized families — e.g., `ml-dsa-65`/`ml-dsa-87` for Hot Signing Keys or a Category 5 `ML-KEM-1024` hybrid for Encryption Keys (where recorded ciphertexts cannot be upgraded retroactively). Supporting optional parameter tiers adds some surface area, but far less fragmentation than incompatible protocols because every library implementing FIPS 203 (`ML-KEM`) and FIPS 204 (`ML-DSA`) already ships all parameter levels together.
 
 ### Primitive Sizes and Rationale
 
