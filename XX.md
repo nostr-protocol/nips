@@ -64,7 +64,7 @@ Security levels differ by tier on purpose: long-lived, non-rotatable anchors get
 - **PQ-signing-capable clients and relays**: additionally support **`ML-DSA-44`** (FIPS 204) for accounts using PQ Hot Signing Keys.
 - **Encryption-capable clients**: additionally need **`ML-KEM-768`**, **`X25519`**, and **`SHA-3`/`SHAKE`** (for standard X-Wing).
 
-**Encoding rule:** PQ public keys, ciphertexts, and signatures SHOULD be **standard base64** (`1.33×` raw bytes) rather than hex (`2.0×` raw bytes — base64 saves 33% over hex inside JSON events).
+**Encoding rule:** All cryptographic keys, ciphertexts, and signatures inside this NIP's new tags (`root`, `kem`, `hot`, `rootsig`, `pqsig`) SHOULD use **standard base64** (`1.33×` raw bytes — saving 33% over hex) uniformly across algorithms, including `schnorr-secp256k1`, so parsers use one decode rule per slot. Existing NIP-01 top-level fields (`pubkey`, `sig`) and short hash/identifier fields (`pq_id`, `next_root`, `key_id`) stay **lowercase hex** for relay filter and index compatibility.
 
 ## Key Generation, Custody, and Signer Apps
 
@@ -145,10 +145,10 @@ An account's entire key state — active Hot Signing Keys, cleanly retired Hot S
     ["root", "slh-dsa-sha2-256s", "<base64 current root_pk>"],
     ["next_root", "<32-byte hex SHA-256 commitment to offline next root_pk>"],
     ["kem", "x-wing", "<base64 encryption pk>"],
-    ["hot", "<8-byte hex key_id>", "schnorr-secp256k1", "<32-byte hex existing npub>", "active", "<mandatory exp>"],
-    ["hot", "<8-byte hex key_id>", "schnorr-secp256k1", "<32-byte hex device pk>", "active", "<mandatory exp>"],
+    ["hot", "<8-byte hex key_id>", "schnorr-secp256k1", "<base64 32-byte existing npub>", "active", "<mandatory exp>"],
+    ["hot", "<8-byte hex key_id>", "schnorr-secp256k1", "<base64 32-byte device pk>", "active", "<mandatory exp>"],
     ["hot", "<8-byte hex key_id>", "ml-dsa-44", "<base64 opt-in pq device pk>", "active", "<optional exp>"],
-    ["hot", "<8-byte hex key_id>", "schnorr-secp256k1", "<32-byte hex old pk>", "retired", "<retired_at>"],
+    ["hot", "<8-byte hex key_id>", "schnorr-secp256k1", "<base64 32-byte old pk>", "retired", "<retired_at>"],
     ["rootsig", "slh-dsa-sha2-256s", "<base64 Cold Root signature binding event fields>"]
   ],
   "content": "",
