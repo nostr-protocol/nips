@@ -62,7 +62,14 @@ The tag name `blockheight` is intentionally multi-letter so relays do not index 
 
 - **Strict validation:** Readers MUST validate `<height>` as a bounded base-10 integer and silently ignore malformed tags. If `<blockhash>` is present, readers MUST validate that it is 64 lowercase hexadecimal characters before using it.
 - **Fail open:** Clients SHOULD cache recent tip data and omit the `blockheight` tag cleanly if the tip source is unreachable, rather than blocking event publication.
-- **Legacy compatibility:** Readers MAY accept lowercase `block_height` as an alias when parsing inbound events, but publishers MUST emit `blockheight`.
+- **Legacy compatibility and precedence:** `blockheight` is the only tag name this NIP defines; lowercase `block_height` is a legacy alias that some clients accept when parsing inbound events, and publishers MUST emit `blockheight`. When both spellings appear in one event, readers apply this deterministic precedence so the same event displays the same height everywhere:
+
+  1. If a `blockheight` tag is present, it is authoritative; any `block_height` tag MUST be ignored.
+  2. If no `blockheight` tag exists but a `block_height` tag does, readers MAY fall back to it and SHOULD label the height as legacy-sourced.
+  3. If multiple `blockheight` tags are present, the first occurrence in tag order wins (the NIP-01 positional convention).
+  4. If the winning entry carries a `<blockhash>`, verifying readers fetch the block header and compare: a hash that resolves to a different height invalidates the tag (treated as absent), and a verifying `(height, hash)` pair outranks any height offered without a verifiable hash.
+
+  Publishers MUST NOT emit both spellings in one event. The precedence rules exist so third-party or malformed events cannot make clients disagree; they are not an invitation to keep the alias alive.
 
 ## Relay Behavior
 
