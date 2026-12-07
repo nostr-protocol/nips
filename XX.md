@@ -76,7 +76,7 @@ An adversary who recovers `nsec` from `npub` would run the same KDF and immediat
 ### Master Seed & Flat HKDF Derivation
 
 1. **Existing accounts with a 24-word BIP-39 mnemonic (NIP-06)**:
-   Because `nsec` is derived one-way (HMAC-SHA512 / BIP-32) from the mnemonic seed, recovering `nsec` does not reveal the seed. The signer derives an independent 32-byte `pq_seed` as a **sibling** from the same 256-bit mnemonic seed via HKDF (following the sibling-derivation principle of [PR #2434](https://github.com/nostr-protocol/nips/pull/2434)).
+   Because `nsec` is derived one-way (HMAC-SHA512 / BIP-32) from the mnemonic seed, recovering `nsec` does not reveal the seed. The signer derives an independent 32-byte `pq_seed` as a **sibling** from the same 512-bit BIP-39 seed (256-bit entropy) via HKDF (following the sibling-derivation principle of [PR #2434](https://github.com/nostr-protocol/nips/pull/2434)).
 2. **Existing accounts with a raw `nsec` (or 12-word mnemonic)**:
    A 12-word mnemonic has only 128 bits of entropy (~64-bit Grover), so the user **keeps their existing `nsec`** and generates **one fresh, independent 32-byte `pq_seed`** from a CSPRNG (backed up as a single 32-byte secret, e.g. `npqsec1...`, 24 words, or a v2 NIP-49 `ncryptsec` bundle holding both `nsec` and `pq_seed`). Their existing `npub1...` is linked to the new PQ identity via the dual-signed key-state event in Phase 1.
 3. **Brand-new PQ-native accounts**:
@@ -88,6 +88,8 @@ Rather than a complex BIP-32-style derivation tree, account-level keys across an
 derive(pq_seed, purpose, index, alg, out_len) =
   HKDF-SHA512(ikm = pq_seed, salt = "nostr-pq-v1", info = "{purpose}/{index}/{alg}", len = out_len)
 ```
+
+*(The fixed `"nostr-pq-v1"` salt deliberately domain-separates this derivation from [PR #2434](https://github.com/nostr-protocol/nips/pull/2434) so the same mnemonic cannot collide across both schemes.)*
 
 Only two purposes live under `pq_seed`:
 
@@ -112,7 +114,7 @@ Your permanent 32-byte identity (`pq_id`) is a genesis hash committing to **both
 pq_id = SHA-256("nostr-pq-id-v1" || alg_0 || Root_0_pk || next_0)
 ```
 
-*(Exact canonical length-prefixing/delimiting — and any empty/zero placeholder if `next_0` is made optional — will be pinned in the companion wire specification.)*
+*(Exact canonical length-prefixing/delimiting will be pinned in the companion wire specification. If `next_0` is allowed to be omitted via a placeholder — see [Open Questions](#open-questions) #6 — omitting it MUST disable emergency root rotation altogether, since a thief holding `Root_0` could otherwise forge any rotation.)*
 
 - **Why SHA-256?** SHA-256 is the only primitive in this architecture that can never be rotated under the same `pq_id`. It is already used across Nostr for event IDs and OpenTimestamps, has hardware acceleration everywhere (including constrained MCUs), and its length-extension property is irrelevant for a domain-separated, length-prefixed commitment. Second-preimage resistance is the security property that matters (~$2^{128}$ under Grover). Any future hash migration happens only via a new `v2` identity type.
 - **Why 32 bytes (and not shorter)?** Anything human-memorable (~8–12 bytes) can be brute-forced today with GPUs/ASICs, and even 16 bytes drops to 64-bit targeted strength under Grover's algorithm. Human naming stays at the UX layer (NIP-05, petnames, QR codes).
@@ -159,26 +161,27 @@ An account's entire key state — active Hot Signing Keys, cleanly retired Hot S
 ### Active, Retired, and Revoked Hot Signing Keys
 
 - **`active`**: Currently authorized to sign new events. Classical (`schnorr-secp256k1`) Hot Signing Keys MUST include an `exp` timestamp (see [Expiry, Renewal, and History Verification](#expiry-renewal-and-history-verification)).
-- **`retired`** *(with `retired_at`)*: Cleanly retired old devices stay in the replaceable event so clients scrolling back into history can still locate old keys from one fetch. Because `created_at` is self-asserted, `retired` assumes the old device's private key was securely wiped; if compromise is ever suspected later, move the key to `revoked` or drop it.
-- **Compromised / revoked keys**: Dropped from the event (or explicitly marked `revoked`) so clients stop trusting them.
+- **`retired`** *(with `retired_at`)*: Cleanly retired old devices stay in the replaceable event so clients scrolling back into history can still locate old keys from one fetch. Because `created_at` is self-asserted, `retired` assumes the old device's private key was securely wiped; if compromise is ever suspected later, move the key to `revoked` with a `revoked_at` timestamp.
+- **Compromised / revoked keys** *(with `revoked_at`)*: Explicitly marked `revoked` with a `revoked_at` timestamp and MUST remain in the key-state event rather than being dropped — the History Verification Rule needs each key's public key and revocation time to decide whether OTS-anchored historical events predate its compromise. *(For long-lived accounts with many retired or revoked PQ keys, the companion spec may define optional archival pruning beyond the OTS-relevant horizon.)*
 - **Size math**: An `slh-dsa-sha2-256s` base event (root + ~39.7 KB base64 `rootsig` + `x-wing` Encryption Key) is ~42 KB. Each `schnorr-secp256k1` Hot Signing Key (32 B pk) adds only ~150 bytes — the root signature dominates completely: **3 devices ≈ 42.5 KB**, **30 devices ≈ 46.5 KB**, and **50 devices ≈ 49.5 KB** (~2.5% of a 2 MiB relay event limit). Opt-in `ml-dsa-44` Hot Signing Keys add ~1.8 KB base64 each (**3 devices ≈ 48 KB**, **30 devices ≈ 96 KB**).
 
 ### OpenTimestamps Anchoring
 
-Key-state events SHOULD be OpenTimestamps-anchored — using a [NIP-03](03.md)-style OTS attestation with a fixed attestation profile *(note: NIP-03 itself is currently marked unrecommended due to a known vulnerability that will need to be addressed in the companion spec)*. Anchoring is especially important for the initial `npub -> pq_id` binding in Phase 1, proving the binding predates any `secp256k1` break, and strengthens rollback protection alongside monotonic `(root_epoch, seq)`.
+Key-state events SHOULD be OpenTimestamps-anchored using the signature-bound v2 attestation profile ([NIP-03](03.md) / [PR #2569](https://github.com/nostr-protocol/nips/pull/2569): `SHA-256("nostr-ots-v2" || id || sig)`), since v1's `id`-only digest is vulnerable to pre-stamp forgery. Anchoring is especially important for the initial `npub -> pq_id` binding in Phase 1, proving the binding predates any `secp256k1` break, and strengthens rollback protection alongside monotonic `(root_epoch, seq)`.
 
 ### Key-State Availability and Freshness
 
 - **Host anywhere**: Because the key-state event is self-certifying (it verifies directly against `pq_id`), it MAY be hosted anywhere — NIP-65 outbox relays, NIP-05 `.well-known`, or Blossom (by content hash). Hosts can withhold it, but cannot forge it.
-- **Freshness hint (`ks`)**: Outgoing events SHOULD carry a small freshness tag `["ks", "<root_epoch>:<seq>"]`. Any client seeing a higher `(root_epoch, seq)` referenced knows its cached key-state is stale and refetches it. The owner's legitimate events therefore advertise revocations automatically even if an attacker's events omit or lag `ks`.
+- **Freshness hint (`ks`)**: Starting in Phase 2, outgoing events SHOULD carry a small freshness tag `["ks", "<root_epoch>:<seq>"]`. Any client seeing a higher `(root_epoch, seq)` referenced knows its cached key-state is stale and refetches it. The owner's legitimate events therefore advertise revocations automatically even if an attacker's events omit or lag `ks`.
+- **Cross-source consistency & fork detection**: Clients SHOULD fetch the key-state from at least two independent sources (relays or hosts) and prefer the highest valid `(root_epoch, seq)`. If a client observes two validly `rootsig`-signed states with the **same `(root_epoch, seq)`** but different content, it MUST treat this as a **fork signal** — surfacing a warning and deferring high-value actions until a higher `root_epoch` resolves it.
 - **Remaining risk**: A host or network attacker can still **withhold revocations** from an isolated client that never sees the owner's newer events. This remaining risk is bounded by mandatory `exp` on classical Hot Signing Keys.
 
 ## Expiry, Renewal, and History Verification
 
 Nostr has no global consensus, so this architecture intentionally has **no global kill switch or tripwire event**. Instead, classical Hot Signing Keys are bounded and retired through three local, time-based layers:
 
-1. **Mandatory `exp` on classical Hot Signing Keys**: Every `schnorr-secp256k1` Hot Signing Key MUST carry an expiry timestamp (recommended: ≤ 12 months, using **one shared `exp`** across all active Hot Signing Keys). If ECC breaks, an attacker can forge with a classical Hot Signing Key only until its `exp` — they cannot extend `exp`, because the Cold Root is post-quantum.
-2. **Per-user root-signed policy tag (`hot_min`)**: Any user can opt into PQ-only signing immediately by adding `["hot_min", "ml-dsa-44"]` to their key-state event. From that `seq` onward, clients MUST accept only PQ Hot Signing Keys for that account. Because the Cold Root signs it, an attacker with a broken ECC key cannot undo it.
+1. **Mandatory `exp` on classical Hot Signing Keys**: Every `schnorr-secp256k1` Hot Signing Key MUST carry an expiry timestamp (Unix seconds as a string in the tag's final field; MUST be ≤ 12 months from authorization). Active classical Hot Signing Keys SHOULD share one equal `exp` value so a single renewal covers all devices. If ECC breaks, an attacker can forge with a classical Hot Signing Key only until its `exp` — they cannot extend `exp`, because the Cold Root is post-quantum.
+2. **Per-user root-signed policy tag (`hot_min`)**: Any user can opt into PQ-only signing immediately by adding `["hot_min", "ml-dsa-44"]` to their key-state event. A key-state event carrying `hot_min` MUST NOT contain `active` classical Hot Signing Keys, and classical-key events whose verifiable creation (per the History Verification Rule) postdates the `hot_min` state MUST be rejected. Because the Cold Root signs it, an attacker with a broken ECC key cannot undo it.
 3. **Client-enforced sunset date**: The specification defines a sunset date (TBD) after which `schnorr-secp256k1` Hot Signing Keys MUST NOT be authorized. Future spec amendments can move the date as threat assessments evolve, and clients enforce it locally — the same way browsers retired SHA-1 certificates.
 
 ### Renewal
@@ -197,14 +200,19 @@ Because Nostr's `created_at` is self-asserted by the author:
 
 ## Daily Events
 
-- **With default `schnorr-secp256k1` Hot Signing Keys**: Daily events carry standard 64-byte BIP-340 Schnorr signatures (zero PQ signature overhead on the wire today) plus the small `["ks", "<root_epoch>:<seq>"]` freshness tag. *(See [Open Questions](#open-questions) #1 for how Phases 1–2 handle `pubkey` vs. `pq_id` on legacy relays.)*
+- **With default `schnorr-secp256k1` Hot Signing Keys**: Daily events carry standard 64-byte BIP-340 Schnorr signatures (zero PQ signature overhead on the wire today) plus, starting in Phase 2, the small `["ks", "<root_epoch>:<seq>"]` freshness tag. *(See [Open Questions](#open-questions) #1 for how Phases 1–2 handle `pubkey` vs. `pq_id` on legacy relays.)*
 - **With opt-in `ml-dsa-44` Hot Signing Keys** *(usable today, and mandatory after `hot_min` or sunset)*: Once an account's key-state event is cached, daily events never carry a 1.3 KB public key. `pubkey` remains the permanent 32-byte identity, and the PQ signature tag carries only the 8-byte `key_id` plus the `ml-dsa-44` signature (~3.2 KB base64):
 
 ```json
 ["pqsig", "<8-byte hex key_id>", "ml-dsa-44", "<base64 signature over signing transcript>"]
 ```
 
-If a phone is stolen or an app leaks its Hot Signing Key, the Cold Root publishes `seq + 1` revoking that `key_id`. Your identity, followers, and history remain intact.
+### Non-Circular Signing Transcript and `key_id`
+
+- **Signing transcript**: Because `pqsig` and `rootsig` sit inside `tags` in Phases 1–2, neither can sign the final NIP-01 `id` directly. Both MUST sign a domain-separated transcript computed over the canonical event with **all `pqsig` and `rootsig` tags stripped** (avoiding mutual circularity if both appear), binding purpose (`root` vs. `hot`), algorithm, and (for `pqsig`) `key_id`. Exact byte framing is pinned in the companion wire spec.
+- **`key_id` semantics**: `key_id` is a deterministic 8-byte hash hint derived from `(alg, pk)` (lowercase hex on the wire). It is a per-identity lookup hint only — verifiers MUST always verify against the full public key from the key-state event, and a key-state event containing duplicate `key_id`s MUST be rejected.
+
+If a phone is stolen or an app leaks its Hot Signing Key, the Cold Root publishes `seq + 1` marking that `key_id` as `revoked` with `revoked_at`. Your identity, followers, and history remain intact.
 
 ## Phased Rollout
 
@@ -213,7 +221,7 @@ If a phone is stolen or an app leaks its Hot Signing Key, the Cold Root publishe
 Works on **unmodified NIP-01 relays** today (targeting ≥ 2 MiB relay event limits across the network):
 
 1. **Publish the OTS-anchored, dual-signed key-state event** under the user's existing `npub1...` (with the existing `npub` as the first `schnorr-secp256k1` Hot Signing Key, counter-signed by `rootsig` as proof of possession). Clients and Web-of-Trust indexers pin `npub1 -> (pq_id, root_pk, root_epoch, seq)` while `secp256k1` is intact.
-2. **Standard X-Wing Encryption (DMs and Welcomes)**: Senders fetch the recipient's published `x-wing` Encryption Key, run standard IETF CFRG X-Wing encapsulation (`ML-KEM-768 + X25519` with its SHA3-256 combiner — no extra NIP-44 `secp256k1` ECDH combiner), and prepend the 1,120-byte KEM ciphertext inside the encrypted envelope. Sender authentication continues to come from the signed seal (NIP-17 / NIP-59). Immediately stops HNDL for NIP-17 DMs, NIP-59 gift wraps, and encrypted group invitations (e.g., Marmot/MLS Welcomes).
+2. **Standard X-Wing Encryption (DMs and Welcomes)**: Senders fetch the recipient's published `x-wing` Encryption Key, run standard IETF CFRG X-Wing encapsulation (`ML-KEM-768 + X25519` with its SHA3-256 combiner — no extra NIP-44 `secp256k1` ECDH combiner), and prepend the 1,120-byte KEM ciphertext inside the encrypted envelope. Sender authentication continues to come from the signed seal (NIP-17 / NIP-59). The companion Phase 1 envelope spec MUST pin the X-Wing draft revision, KDF/AEAD construction, fresh nonce per message, and AAD binding at minimum the recipient's KEM public key, KEM ciphertext, and algorithm ID (without binding a sender static key in outer NIP-59 gift wraps, preserving sender privacy). Immediately stops HNDL for NIP-17 DMs, NIP-59 gift wraps, and encrypted group invitations (e.g., Marmot/MLS Welcomes).
 3. **Signer app updates (NIP-46, NIP-55, Clave, NIP-07, NIP-49)**: Signers manage `pq_seed`/root operations, expose `authorize_hot_key` and `renew` RPCs, and provision derived Encryption Keys and Hot Signing Keys to apps.
 
 ### Phase 2: Key-State Enforcement and Opt-In PQ Signing *(Soft Transition on Existing Relays)*
@@ -237,6 +245,15 @@ Works on **unmodified NIP-01 relays** today (targeting ≥ 2 MiB relay event lim
 | **Phase 2** | **PQ-Protected** (`x-wing`) | **PQ-Protected** | Classical with `schnorr` *(bounded by `exp`)*; **PQ-Protected** once on `ml-dsa-44` (`hot_min` or sunset) | Classical | **None** |
 | **Phase 3** | **PQ-Protected** (`x-wing`) | **PQ-Protected** | Classical until sunset; **PQ-Protected** on `ml-dsa-44` *(including cold first contact)* | **PQ-Protected** (on `ml-dsa-44` / key-state updates) | **Yes** |
 
+*Note: Legacy (non-PQ-aware) clients remain vulnerable indefinitely; `exp`, `hot_min`, and the classical sunset date bind only upgraded verifiers.*
+
+## Privacy Considerations
+
+- **Device and signer linkage**: Each Hot Signing Key's `key_id` publicly links events it signs across kinds and relays. Sharing one Hot Signing Key across apps via a signer links those apps' activity; per-device keys trade linkage for clean revocation.
+- **Rotation metadata**: The `ks` freshness tag and key-state updates expose rotation, renewal, and revocation timing to relays. Clients MAY omit `ks` on events where relay-level metadata sensitivity outweighs freshness signaling.
+- **Public upgrade status**: Whether an account uses PQ keys, `hot_min`, or classical Hot Signing Keys is publicly readable from the key-state event.
+- **Public by construction**: Key-state events are meant to be mirrored anywhere and fetched by anyone — human-identifying labels (device names, locations, signer endpoints) SHOULD NOT be placed in their tags.
+
 ## Limitations
 
 - **No forward secrecy for static-KEM NIP-17 DMs**: NIP-17 direct messages encrypted to a published static `x-wing` Encryption Key do **not** provide forward secrecy (if a device leaks `KEM_k`, past messages encrypted to `KEM_k` can be decrypted). This tradeoff is deliberate to keep stateless async DMs simple. Use MLS-based protocols such as **Marmot** when forward secrecy and post-compromise security are required.
@@ -248,7 +265,7 @@ Works on **unmodified NIP-01 relays** today (targeting ≥ 2 MiB relay event lim
 - **[PR #2185](https://github.com/nostr-protocol/nips/pull/2185)** (*Add NIP for PQ*): Focuses on `ML-DSA-44` event signatures without key binding or encryption; overlaps Phases 2–3 and should be reconciled on signature encoding.
 - **[PR #2424](https://github.com/nostr-protocol/nips/pull/2424)** (*NIP-A1: Key Set Declaration*): Shares the mutual-attestation principle preventing unilateral key hijacking.
 - **[PR #2567](https://github.com/nostr-protocol/nips/pull/2567)** (*NIP-PQ: Tabula Rasa*): Explores a clean-break binary protocol with a fixed cutoff date as an alternative to phased JSON migration.
-- **[NIP-03](03.md)** (*OpenTimestamps Attestations for Events*): Baseline for OTS anchoring of key-state events and historical classical-event verification (subject to resolving NIP-03's known vulnerability in a fixed OTS attestation profile).
+- **[NIP-03](03.md) / [PR #2569](https://github.com/nostr-protocol/nips/pull/2569)** (*OpenTimestamps Attestations for Events*): Signature-bound v2 OTS digests used to anchor key-state events and verify historical classical events.
 - **Marmot / MLS group messaging**: Protocols running PQ MLS (`ML-KEM` + `ML-DSA`) can anchor their account-to-leaf authorization proofs (`account-identity-proof-v3`) directly to the PQ identity declared here, and provide forward secrecy and post-compromise security beyond static-KEM NIP-17 DMs.
 
 ## Open Questions
