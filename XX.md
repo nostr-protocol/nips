@@ -94,7 +94,7 @@ derive(pq_seed, purpose, index, alg, out_len) =
 Only two purposes live under `pq_seed`:
 
 - **`root/{index}/{alg}`** (`index = 0, 1, ...`): derives `Root_0` (`slh-dsa-sha2-256s`, 96 B) and, for single-backup UX, standby `Root_1` (`index = 1`). Almost never increments beyond `0` or `1` in a lifetime.
-  - **Custody tradeoff for `Root_1`:** Deriving `Root_1` from the same `pq_seed` gives single-backup UX, root algorithm agility, and recovery if an exported `Root_0` leaks while `pq_seed` stays cold. For recovery even from **complete `pq_seed` theft**, high-security users generate `Root_1` from a **separate** offline backup. Both produce the exact same wire format.
+  - **Custody tradeoff for `Root_1`:** Deriving `Root_1` from the same `pq_seed` gives single-backup UX, root algorithm agility, and recovery if an exported `Root_0` leaks while `pq_seed` stays cold. This only holds if `pq_seed` itself never sits in an online signer (see [Hot Signing Keys and Signer Apps](#hot-signing-keys-and-signer-apps)): anyone holding `pq_seed` holds both `Root_0` and `Root_1` and can win the `root_epoch` race. For recovery even from **complete `pq_seed` theft**, high-security users generate `Root_1` from a **separate** offline backup. Both produce the exact same wire format.
 - **`kem/{index}/{alg}`** (`index = 0, 1, ...`): derives the account's **Encryption Key** (`KEM_0`, `KEM_1`, ...), incrementing only on Encryption Key compromise or algorithm upgrade (e.g., `x-wing` → HQC hybrid).
   - **Encryption Key custody:** Because daily devices must decrypt incoming DMs, the signer hands **only the derived `KEM_k` private key** (never `pq_seed`) to devices. Because HKDF is one-way, a stolen device cannot derive `pq_seed`, `Root_0`, or `KEM_{k+1}` — and restoring your 24-word backup re-derives `KEM_0..k` to decrypt historical DMs.
 
@@ -103,7 +103,7 @@ Only two purposes live under `pq_seed`:
 **Hot Signing Keys are NOT derived from `pq_seed`.** Each device or app generates its own fresh Hot Signing Key (`schnorr-secp256k1` by default, or `ml-dsa-44` for PQ signing) locally and sends only its **public key** to be authorized in the key-state event.
 
 - **Existing `npub` continuity**: For existing Nostr accounts, the user's existing `npub` becomes the **first Hot Signing Key entry** in the key-state event, so all past history verifies under `pq_id` with no separate handover event.
-- **Signer apps as root custodians**: Dedicated signer apps — Amber ([NIP-55](55.md)), Clave, [NIP-46](46.md) bunkers, and desktop or home-server signers — are the recommended place to hold `pq_seed` or perform root operations. Hot Signing Keys go to apps, and nobody pastes long-lived secrets into apps. *(If a standalone app cannot use a signer protocol, a user may keep a single short-lived, expiring Hot Signing Key in a password manager rather than pre-authorizing pools of keys — never the root secret.)*
+- **Signer apps as root custodians, `pq_seed` stays offline**: Dedicated signer apps — Amber ([NIP-55](55.md)), Clave, [NIP-46](46.md) bunkers, and desktop or home-server signers — are the recommended place to perform root operations. Signers SHOULD hold only the derived `Root_0` secret (and any derived `KEM_k` keys they provision), and MUST NOT hold `pq_seed` or `Root_1`, which stay in the offline backup. A compromised signer then leaks `Root_0` alone: the attacker can publish `root_epoch 0` updates, but cannot bump `root_epoch` without `Root_1`, and the owner's `root_epoch 1` rotation supersedes everything the attacker published. Hot Signing Keys go to apps, and nobody pastes long-lived secrets into apps. *(If a standalone app cannot use a signer protocol, a user may keep a single short-lived, expiring Hot Signing Key in a password manager rather than pre-authorizing pools of keys — never the root secret.)*
 - **Signer RPCs**: Companion NIP-46 updates SHOULD add `authorize_hot_key` and `renew` RPCs (exact names TBD) so client apps can request Hot Signing Key authorization or expiry renewal directly from the user's signer. Mandatory expiry intentionally nudges users toward signer apps in a passkey-like UX where the user owns the root.
 
 ## Permanent 32-Byte Identity and Pre-Committed Root Rotation
@@ -111,14 +111,17 @@ Only two purposes live under `pq_seed`:
 Your permanent 32-byte identity (`pq_id`) is a genesis hash committing to **both** your initial Cold Root public key (`Root_0_pk`) **and** a hidden standby escape-hatch root key (`next_0 = SHA-256("nostr-next-root" || alg_1 || Root_1_pk)`):
 
 ```text
-pq_id = SHA-256("nostr-pq-id-v1" || alg_0 || Root_0_pk || next_0)
+pq_id = SHA-256("nostr-pq-id-v1" || nonce || alg_0 || Root_0_pk || next_0)
+        where nonce is the smallest byte (0x00..0xff) for which pq_id is off secp256k1
 ```
 
 *(Exact canonical length-prefixing/delimiting will be pinned in the companion wire specification. If `next_0` is allowed to be omitted via a placeholder — see [Open Questions](#open-questions) #6 — omitting it MUST disable emergency root rotation altogether, since a thief holding `Root_0` could otherwise forge any rotation.)*
 
+- **Off-curve `pq_id` (no secp256k1 private key can exist):** Roughly half of all 32-byte values are valid BIP-340 x-coordinates, and every such point has a secp256k1 private key. If `pq_id` landed on the curve, an attacker able to break secp256k1 could compute that key and sign classical events (`kind: 0` overwrites, `kind: 5` deletions, `kind: 62` vanish requests) under `pubkey = pq_id` wherever classical verification is still accepted. `pq_id` therefore MUST be off-curve: `nonce` is the smallest byte for which BIP-340 `lift_x(pq_id)` fails (i.e., the value is `≥ p` or `x^3 + 7` is a quadratic non-residue mod `p`). This takes ~2 hashes on average, once at genesis. The key-state event carries `nonce`, and verifiers MUST check both that `pq_id` is off-curve and that no smaller `nonce` yields an off-curve value, so restoring from seed always reproduces the same `pq_id`. Classical keys (on-curve) and PQ identities (off-curve) then occupy disjoint halves of the 32-byte space, letting any verifier classify a `pubkey` with no lookup. *(Same construction as Solana program-derived addresses; adopted from [PR #2575](https://github.com/nostr-protocol/nips/pull/2575).)*
+
 - **Why SHA-256?** SHA-256 is the only primitive in this architecture that can never be rotated under the same `pq_id`. It is already used across Nostr for event IDs and OpenTimestamps, has hardware acceleration everywhere (including constrained MCUs), and its length-extension property is irrelevant for a domain-separated, length-prefixed commitment. Second-preimage resistance is the security property that matters (~$2^{128}$ under Grover). Any future hash migration happens only via a new `v2` identity type.
 - **Why 32 bytes (and not shorter)?** Anything human-memorable (~8–12 bytes) can be brute-forced today with GPUs/ASICs, and even 16 bytes drops to 64-bit targeted strength under Grover's algorithm. Human naming stays at the UX layer (NIP-05, petnames, QR codes).
-- **Distinct Bech32 prefix:** A 32-byte `pq_id` is a hash, not a `secp256k1` curve point, so it MUST NOT reuse `npub1...`. Use a distinct all-letter NIP-19 prefix (e.g., `nid1...` or `npq1...`, avoiding a trailing digit like `npub2` which renders with Bech32's `1` separator as `npub21...`).
+- **Distinct Bech32 prefix:** A 32-byte `pq_id` is an off-curve hash commitment, not a `secp256k1` public key, so it MUST NOT reuse `npub1...`. Use a distinct all-letter NIP-19 prefix (e.g., `nid1...` or `npq1...`, avoiding a trailing digit like `npub2` which renders with Bech32's `1` separator as `npub21...`).
 - **Your `pq_id` NEVER changes on rotation:** Even if you rotate `Root_0 -> Root_1` (or `Root_1 -> Root_2`), you keep the **exact same 32-byte `pq_id`**, followers, `p` tags, and historical events.
 
 ### How Emergency Cold Root Rotation Works (Still One Event)
@@ -127,7 +130,7 @@ If `Root_0` is ever compromised or its algorithm is deprecated:
 
 1. You pull your standby **`Root_1`** out of cold storage, generate a fresh standby `Root_2` (`next_1`, which may use any new algorithm available at that time), and publish an updated replaceable key-state event under your **original `pq_id`** with `root_epoch` incremented (`0 -> 1`).
 2. The single replaceable event embeds the 1-step rotation receipt (`alg_0`, `Root_0_pk`, `alg_1`, `Root_1_pk`, `next_1`, signed by `Root_1` — `Root_0` does not need to sign). Any subsequent rotation (`Root_1 -> Root_2`) embeds each prior root's signed `next_k` commitment in the same replaceable event.
-3. Any stranger fetches that **one** replaceable event, recomputes `next_0 = SHA-256("nostr-next-root" || alg_1 || Root_1_pk)`, checks `SHA-256("nostr-pq-id-v1" || alg_0 || Root_0_pk || next_0) == pq_id`, and verifies `Root_1`'s signatures (and any chained `next_k` steps).
+3. Any stranger fetches that **one** replaceable event, recomputes `next_0 = SHA-256("nostr-next-root" || alg_1 || Root_1_pk)`, checks `SHA-256("nostr-pq-id-v1" || nonce || alg_0 || Root_0_pk || next_0) == pq_id` (with the off-curve `nonce` rule above), and verifies `Root_1`'s signatures (and any chained `next_k` steps).
 4. **`root_epoch` strictly overrides `seq`**: even if a thief with `Root_0` spams `root_epoch: 0, seq: 9999999`, a valid `root_epoch: 1` event signed by `Root_1` permanently supersedes and kills `Root_0` everywhere. And because `Root_1_pk` was never exposed publicly before rotation (only its SHA-256 hash), `Root_1` has zero public-key exposure while in standby.
 
 ## Single Replaceable Key-State Event (No Relay Chains)
@@ -141,7 +144,7 @@ An account's entire key state — active Hot Signing Keys, cleanly retired Hot S
   "created_at": 1796292000,
   "tags": [
     ["v", "nostr-pq/v1"],
-    ["pq_id", "<32-byte hex genesis commitment>"],
+    ["pq_id", "<32-byte hex off-curve genesis commitment>", "<1-byte hex nonce>"],
     ["root_epoch", "0"],
     ["seq", "4"],
     ["root", "slh-dsa-sha2-256s", "<base64 current root_pk>"],
@@ -174,6 +177,7 @@ Key-state events SHOULD be OpenTimestamps-anchored using the signature-bound v2 
 - **Host anywhere**: Because the key-state event is self-certifying (it verifies directly against `pq_id`), it MAY be hosted anywhere — NIP-65 outbox relays, NIP-05 `.well-known`, or Blossom (by content hash). Hosts can withhold it, but cannot forge it.
 - **Freshness hint (`ks`)**: Starting in Phase 2, outgoing events SHOULD carry a small freshness tag `["ks", "<root_epoch>:<seq>"]`. Any client seeing a higher `(root_epoch, seq)` referenced knows its cached key-state is stale and refetches it. The owner's legitimate events therefore advertise revocations automatically even if an attacker's events omit or lag `ks`.
 - **Cross-source consistency & fork detection**: Clients SHOULD fetch the key-state from at least two independent sources (relays or hosts) and prefer the highest valid `(root_epoch, seq)`. If a client observes two validly `rootsig`-signed states with the **same `(root_epoch, seq)`** but different content, it MUST treat this as a **fork signal** — surfacing a warning and deferring high-value actions until a higher `root_epoch` resolves it.
+- **No downgrade, ignore invalid replacements**: Clients MUST NOT replace a cached, verified key-state with one carrying a lower `(root_epoch, seq)` or an invalid `rootsig`, regardless of `created_at`. In Phases 1–2 an attacker who breaks `secp256k1` cannot forge a key-state event (the Cold Root is post-quantum), but can overwrite the real one on legacy relays with a junk event under the classical outer `sig`. Clients treat that as unavailability, not a state change, and fall back to cached state and other hosts (`.well-known`, Blossom, directory relays) until Phase 3 relays enforce `rootsig` on replacement.
 - **Remaining risk**: A host or network attacker can still **withhold revocations** from an isolated client that never sees the owner's newer events. This remaining risk is bounded by mandatory `exp` on classical Hot Signing Keys.
 
 ## Expiry, Renewal, and History Verification
@@ -222,7 +226,7 @@ Works on **unmodified NIP-01 relays** today (targeting ≥ 2 MiB relay event lim
 
 1. **Publish the OTS-anchored, dual-signed key-state event** under the user's existing `npub1...` (with the existing `npub` as the first `schnorr-secp256k1` Hot Signing Key, counter-signed by `rootsig` as proof of possession). Clients and Web-of-Trust indexers pin `npub1 -> (pq_id, root_pk, root_epoch, seq)` while `secp256k1` is intact.
 2. **Standard X-Wing Encryption (DMs and Welcomes)**: Senders fetch the recipient's published `x-wing` Encryption Key, run standard IETF CFRG X-Wing encapsulation (`ML-KEM-768 + X25519` with its SHA3-256 combiner — no extra NIP-44 `secp256k1` ECDH combiner), and prepend the 1,120-byte KEM ciphertext inside the encrypted envelope. Sender authentication continues to come from the signed seal (NIP-17 / NIP-59). The companion Phase 1 envelope spec MUST pin the X-Wing draft revision, KDF/AEAD construction, fresh nonce per message, and AAD binding at minimum the recipient's KEM public key, KEM ciphertext, and algorithm ID (without binding a sender static key in outer NIP-59 gift wraps, preserving sender privacy). Immediately stops HNDL for NIP-17 DMs, NIP-59 gift wraps, and encrypted group invitations (e.g., Marmot/MLS Welcomes).
-3. **Signer app updates (NIP-46, NIP-55, Clave, NIP-07, NIP-49)**: Signers manage `pq_seed`/root operations, expose `authorize_hot_key` and `renew` RPCs, and provision derived Encryption Keys and Hot Signing Keys to apps.
+3. **Signer app updates (NIP-46, NIP-55, Clave, NIP-07, NIP-49)**: Signers perform root operations with `Root_0` (never holding `pq_seed` or `Root_1`), expose `authorize_hot_key` and `renew` RPCs, and provision derived Encryption Keys and Hot Signing Keys to apps.
 
 ### Phase 2: Key-State Enforcement and Opt-In PQ Signing *(Soft Transition on Existing Relays)*
 
@@ -233,7 +237,7 @@ Works on **unmodified NIP-01 relays** today (targeting ≥ 2 MiB relay event lim
 ### Phase 3: Native PQ Relays and Media Servers *(NIP-01 v2 / BUD-11 v2)*
 
 1. **Relays** cache each active writer's single replaceable key-state event (writers push it on first connect if absent), enforce monotonic `(root_epoch, seq)` and `rootsig` on key-state updates, enforce `exp` / `hot_min` / sunset, and validate Hot Signing Key signatures directly (`schnorr-secp256k1` until sunset, `ml-dsa-44` thereafter) — closing relay-level overwrite DoS if `secp256k1` breaks.
-2. **PQ-native accounts** (`nid1...` / `npq1...`) operate with no legacy `secp256k1` identity key at all.
+2. **PQ-native accounts** (`nid1...` / `npq1...`) operate with no legacy `secp256k1` identity key at all. Because every `pq_id` is off-curve, relays and clients MUST reject classical Schnorr signatures whose `pubkey` is off-curve, distinguishing classical and PQ authors without any lookup.
 3. **Blossom servers (BUD-11 v2)** verify Hot Signing Key authorization tokens for uploads and deletes.
 
 ## Security Boundaries by Phase
@@ -273,7 +277,7 @@ Works on **unmodified NIP-01 relays** today (targeting ≥ 2 MiB relay event lim
 1. **Phase 1–2 legacy relay compatibility with Schnorr Hot Signing Keys**: Legacy NIP-01 relays verify `sig` directly against `pubkey`, and `pq_id` is not a curve point. Two options are under consideration:
    - *(a)* Only the existing `npub` Hot Signing Key signs events in Phases 1–2 (simple and compatible with all legacy clients, but defers per-device rotation until Phase 3); or
    - *(b)* Each device signs with its own Hot Signing Key in `pubkey` plus a `["pq_id", ...]` tag, which upgraded clients aggregate under one identity (enables per-device rotation immediately, but legacy clients see one account per device).
-2. **Root custody model**: Should `pq_seed` / the Cold Root live directly inside a signer app, or should `pq_seed` stay fully cold while delegating a signer key that can authorize and renew Hot Signing Keys without being able to rotate the Cold Root?
+2. **Root custody model**: `pq_seed` and `Root_1` stay offline and signers hold only `Root_0` (see [Hot Signing Keys and Signer Apps](#hot-signing-keys-and-signer-apps)). Open: should signers go further and hold only a delegated key that can authorize and renew Hot Signing Keys but cannot sign `root_epoch`-level changes, keeping `Root_0` offline too?
 3. **Default `exp` duration and classical sunset date**: What default `exp` window (e.g., 6 vs. 12 months) and initial sunset date for `schnorr-secp256k1` Hot Signing Keys should the spec set?
 4. **NIP-19 prefixes and NIP-49 v2**: Which all-letter Bech32 prefixes (`nid1...` / `npq1...` for 32-byte `pq_id`; `npqsec1...` for independent 32-byte `pq_seed`), and how should NIP-49 `ncryptsec` v2 bundle `nsec + pq_seed` for raw-key users?
 5. **Key-state kind**: Reuse and extend `kind: 10203` from PR #2434 (keeping Phase 1 unified), or allocate a new kind?
