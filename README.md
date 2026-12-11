@@ -94,6 +94,7 @@ NIPs listed here are not a protocol checklist. Nothing forces any software to im
 - [NIP-77: Negentropy Syncing](77.md)
 - [NIP-78: Application-specific data](78.md)
 - [NIP-7D: Forum Threads](7D.md)
+- [NIP-81: Post-Quantum Event Signatures](81.md)
 - [NIP-84: Highlights](84.md)
 - [NIP-85: Trusted Assertions](85.md)
 - [NIP-86: Relay Management API](86.md)
