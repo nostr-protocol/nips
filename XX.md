@@ -43,7 +43,7 @@ The key-state kind number appears only in this table; everything else refers to 
 | `MAX_CLASSICAL_EXP` | `31622400` (366 days) | Maximum `exp − created_at` for an active classical hot key. |
 | `MAX_HOT_KEYS` | `512` | Maximum number of `hot` tags in one key-state. |
 | `MAX_INT` | `9007199254740991` (2⁵³ − 1) | Maximum value of every decimal integer in this NIP. |
-| `MIN_RELAY_EVENT_SIZE` | `1048576` (1 MiB) | Smallest event size a relay claiming support may enforce; also the maximum size of a key-state. |
+| `MIN_RELAY_EVENT_SIZE` | `1048576` (1 MiB) | Smallest event size limit a relay claiming support may enforce. |
 | `p` | `0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f` | secp256k1 field prime. |
 | `n` | `0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141` | secp256k1 group order. |
 
@@ -68,7 +68,6 @@ Long-lived anchors that can't be rotated get maximum PQ security; rotatable, bur
 | `x-wing` | KEM | draft-connolly-cfrg-xwing-kem-11 (ML-KEM-768 + X25519, SHA3-256 combiner) | 1,216 B | 1,120 B ct | 1,624 / — | required for encryption |
 
 - **Required** algorithms MUST be implemented by every verifier of the role. **Optional** ones MAY be implemented. Every verifier MUST still accept them in key-states (lengths are fixed by this table); how events signed with an unimplemented algorithm are reported is in [Verifying an event](#verifying-an-event).
-- **Optional, not yet pinned:** a Category 5 ML-KEM-1024 hybrid KEM, for encryption keys where recorded ciphertexts can never be re-protected (see [Open Questions](#open-questions)). **Reserved:** an HQC hybrid KEM, once HQC is standardized.
 - The **classical** hot algorithm set is `{schnorr-secp256k1}`; every other hot algorithm is post-quantum.
 - Algorithm names match `^[a-z0-9-]{1,32}$` and appear in hash inputs as their ASCII bytes.
 
@@ -201,7 +200,6 @@ An account's entire key state is one replaceable event of kind `KIND_KEY_STATE`.
 - `created_at`: the authorization time of this state, and the reference time for `exp` limits.
 - `content`: `""`.
 - `sig`: the normal NIP-01 BIP-340 signature by `pubkey`.
-- The serialized event MUST NOT exceed `MIN_RELAY_EVENT_SIZE` bytes.
 
 ### Tags
 
@@ -276,7 +274,7 @@ or `+∞` if none apply.
 }
 ```
 
-**Sizes (measured).** A state with one Schnorr hot key and an X-Wing key is 42,235 bytes, 39,739 of them `rootsig`. Each Schnorr hot entry adds 97 bytes, each `ml-dsa-44` entry 1,784, and each rotation (`past_root`) 125. Three Schnorr devices come to 42.4 KB and 30 to 45.0 KB; three `ml-dsa-44` devices to 47.5 KB and 30 to 95.7 KB. The largest `ml-dsa-44` state the limits allow (512 keys at epoch 16) is 957,547 bytes; with the larger optional algorithms the 1 MiB event cap binds first (about 380 `ml-dsa-65` or 288 `ml-dsa-87` entries).
+**Sizes (measured).** A state with one Schnorr hot key and an X-Wing key is 42,235 bytes, 39,739 of them `rootsig`. Each Schnorr hot entry adds 97 bytes, each `ml-dsa-44` entry 1,784, and each rotation (`past_root`) 125. Three Schnorr devices come to 42.4 KB and 30 to 45.0 KB; three `ml-dsa-44` devices to 47.5 KB and 30 to 95.7 KB. An `ml-dsa-65` entry is about 2,640 bytes and an `ml-dsa-87` entry about 3,490. The largest state the limits allow (512 hot keys at epoch 16) is 957,547 bytes with `ml-dsa-44` keys and about 1.83 MB with `ml-dsa-87` keys.
 
 ### Home, mirrors and bindings
 
@@ -323,7 +321,7 @@ sig     = Sign(sk, M, ctx = CTX)      (FIPS 205 slh_sign / FIPS 204 ML-DSA.Sign,
 A key-state `S` is valid when all of the following hold. Implementations MAY check in any order (cheap checks first is sensible: everything but the last step is cheap); the test vectors use the order below and also name a reason code per failure.
 
 1. **NIP-01:** `S` is a JSON object with string `id`, `pubkey`, `sig` and `content`, integer `created_at` in `0 … MAX_INT`, integer `kind` in `0 … 65535`, and `tags` an array of non-empty arrays of strings, with no unpaired surrogates. These bounds are normative because values outside them serialize differently across languages. Verifiers SHOULD also reject unknown or repeated keys and integers written with a sign, fraction or exponent. `id` is canonical and matches the serialization; `pubkey` is a valid x-only point; `sig` verifies.
-2. `kind == KIND_KEY_STATE`, `content == ""`, and the serialized event is at most `MIN_RELAY_EVENT_SIZE` bytes.
+2. `kind == KIND_KEY_STATE` and `content == ""`.
 3. The tags follow [Tags](#tags) exactly: names, order, counts and element counts, then each value's encoding and allowed algorithm, with the number of `past_root` tags equal to `root_epoch` and `home` a valid x-only point.
 4. Each hot entry, in order: a Schnorr key is a valid point; its `key_id` is greater than the previous entry's; its status and time follow [Hot keys](#hot-keys), including `hot_min` and sunset.
 5. The identity checks in [Checking an identity](#checking-an-identity).
@@ -431,14 +429,14 @@ Nostr has no global consensus, so there is no global kill switch. Classical hot 
 
 **Size floor.** Relays claiming support for this NIP MUST accept events of at least `MIN_RELAY_EVENT_SIZE` bytes of serialized JSON, and WebSocket messages large enough to carry them, and SHOULD advertise their limits in NIP-11. Key and signature payloads never go in single-letter tags (strfry limits single-letter tag values to 1,024 bytes). Default limits today, from source:
 
-| Relay | Max event | Typical state (42 KB) | 30 `ml-dsa-44` keys (96 KB) | Largest (958 KB) |
+| Relay | Max event | Typical state (42 KB) | 30 `ml-dsa-44` keys (96 KB) | 512 `ml-dsa-44` keys (958 KB) |
 | --- | --- | :---: | :---: | :---: |
 | strfry | 65,536 B (`events.maxEventSize`) | yes | no | no |
 | nostr-rs-relay | 262,144 B, whole `EVENT` message | yes | yes | no |
 | khatru | 512,000 B WebSocket message | yes | yes | no |
 | wok | 1 MiB | yes | yes | yes |
 
-So typical accounts work on every relay today, but moving devices to `ml-dsa-*` needs strfry operators to raise `maxEventSize`.
+So typical accounts work on every relay today, but moving devices to `ml-dsa-*` needs strfry operators to raise `maxEventSize`. The floor covers every `ml-dsa-44` state the limits allow. States with hundreds of `ml-dsa-65` / `ml-dsa-87` keys can exceed it and reach only relays with larger limits; relays SHOULD raise their limits as accounts grow.
 
 **Optional policy for upgraded relays.** A relay MAY run the verifier with its own clock and keep a current state per `pq_id` across all hosting keys:
 
@@ -527,4 +525,3 @@ Legacy clients remain vulnerable indefinitely; `exp`, `hot_min`, revocations and
 6. **Dates and encodings.** The sunset date and default `exp`; the OpenTimestamps proof profile and how attestations for home copies are found (for example NIP-03 attestation events); NIP-19 prefixes for `pq_id` (`nid1…` / `npq1…`) and `pq_seed` (`npqsec1…`, all letters, avoiding `npub2` which renders as `npub21…`); and a NIP-49 v2 `ncryptsec` bundling `nsec` and `pq_seed`.
 7. **Extensions.** Strict tags mean any key-state extension needs a new `VERSION_TAG`.
 8. **KEM index.** Restoring old KEM keys means trying `kem/0 … kem/k`; the state doesn't record `k` (recording it would leak the rotation count).
-9. **Category 5 KEM.** The exact ML-KEM-1024 hybrid (combiner, classical component, wire name and sizes) for the optional KEM tier.
