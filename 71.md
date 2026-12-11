@@ -130,7 +130,7 @@ Additionally `service nip96` may be included to allow clients to search the auth
 
 ```yaml
 {
-  "id": "<32-bytes lowercase hex-encoded SHA-256 of the the serialized event data>",
+  "id": "<32-bytes lowercase hex-encoded SHA-256 of the serialized event data>",
   "pubkey": "<32-bytes lowercase hex-encoded public key of the event creator>",
   "created_at": <Unix timestamp in seconds>,
   "kind": 21 | 22,
@@ -176,7 +176,7 @@ Additionally `service nip96` may be included to allow clients to search the auth
 
 ```yaml
 {
-  "id": <32-bytes lowercase hex-encoded SHA-256 of the the serialized event data>,
+  "id": <32-bytes lowercase hex-encoded SHA-256 of the serialized event data>,
   "pubkey": <32-bytes lowercase hex-encoded public key of the event creator>,
   "created_at": <Unix timestamp in seconds>,
   "kind": 34235 | 34236,
