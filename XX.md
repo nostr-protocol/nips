@@ -73,7 +73,7 @@ Long-lived anchors that can't be rotated get maximum PQ security; rotatable, bur
 
 **Why `slh-dsa-sha2-256s` for the root.** It rests only on SHA-2 (no lattice or elliptic-curve assumption) at NIST Category 5, matching the 256-bit seed. Measured: it signs in 141 ms natively (Apple M4 Max), 0.5–0.7 s in a desktop browser and 0.8–1.1 s on an iPhone 16e, and verifies in 0.2 ms natively and 0.75–1.3 ms in a browser or on the phone. Signing happens only when the key-state changes, on the signer. Browsers without a JIT (Safari in Lockdown Mode) are 20–100× slower: 16–74 s to sign. The real cost is size: `rootsig` is 94% of every key-state, so a client meeting 1,000 new authors fetches about 42 MB. SLH-DSA-SHA2-128s would make key-states 3.3× smaller but sign only 1.5–2.4× faster; this NIP keeps the security margin for the one key that can't be rotated.
 
-**Hot keys.** `schnorr-secp256k1` adds no new primitive and no bytes today. `ml-dsa-44` signs in 134 µs and verifies in 41 µs natively (BIP-340 verifies in 15 µs) and adds 3.3 KB to each event.
+**Hot keys.** `schnorr-secp256k1` adds no new primitive and no bytes today. `ml-dsa-44` signs in 134 µs and verifies in 41 µs natively (BIP-340 verifies in 15 µs) and adds 3.3 KB to each event. The optional `ml-dsa-65` signs in 229 µs and verifies in 63 µs; `ml-dsa-87` signs in 251 µs and verifies in 101 µs.
 
 **Implementation tiers.** Verifying key-states needs only SHA-2 and `secp256k1` (SLH-DSA-SHA2 verification is hashing), so constrained devices can do it. Verifying PQ-signed events also needs ML-DSA (and SHAKE). Encryption needs ML-KEM-768, X25519 and SHA-3.
 
@@ -232,7 +232,7 @@ Root algorithms: `slh-dsa-sha2-256s`. A key-state MUST NOT contain `pqsig`: `roo
 | `retired` | `retired_at`: REQUIRED | `retired_at ≤ created_at` |
 | `revoked` | `revoked_at`: REQUIRED | `revoked_at ≤ created_at` |
 
-- **`retired`** means a key was cleanly wiped. Retired entries SHOULD stay for as long as their history matters and MAY be dropped.
+- **`retired`** means a key was cleanly wiped. Retired entries SHOULD stay for as long as their history matters and MAY be dropped. Dropping one makes that key's old events invalid (verifiers can no longer find the key), and if it was the home key, its untagged events are no longer attributed to the identity.
 - **`revoked`** means it may be in a thief's hands. Revoked entries MUST stay in every later state with the same algorithm and key and a `revoked_at` no later than before; they never return to `active` or `retired`. (Moving `revoked_at` later would re-validate a thief's events in between.)
 - With `hot_min` present, no `active` entry may be classical.
 - **Sunset.** Verifiers are configured with an optional sunset time per classical algorithm (date TBD; see [Open Questions](#open-questions)). A state with `created_at ≥ sunset[alg]` may not have `active` entries of `alg`.
@@ -274,13 +274,13 @@ or `+∞` if none apply.
 }
 ```
 
-**Sizes (measured).** A state with one Schnorr hot key and an X-Wing key is 42,235 bytes, 39,739 of them `rootsig`. Each Schnorr hot entry adds 97 bytes, each `ml-dsa-44` entry 1,784, and each rotation (`past_root`) 125. Three Schnorr devices come to 42.4 KB and 30 to 45.0 KB; three `ml-dsa-44` devices to 47.5 KB and 30 to 95.7 KB. An `ml-dsa-65` entry is about 2,640 bytes and an `ml-dsa-87` entry about 3,490. The largest state the limits allow (512 hot keys at epoch 16) is 957,547 bytes with `ml-dsa-44` keys and about 1.83 MB with `ml-dsa-87` keys.
+**Sizes (measured).** A state with one Schnorr hot key and an X-Wing key is 42,235 bytes, 39,739 of them `rootsig`. Each Schnorr hot entry adds 97 bytes, each `ml-dsa-44` entry 1,784, and each rotation (`past_root`) 125. Three Schnorr devices come to 42.4 KB and 30 to 45.0 KB; three `ml-dsa-44` devices to 47.5 KB and 30 to 95.7 KB. An `ml-dsa-65` entry adds 2,636 bytes and an `ml-dsa-87` entry 3,488. The largest state the limits allow (512 hot keys at epoch 16) is 957,547 bytes with `ml-dsa-44` keys, 1,393,771 with `ml-dsa-65` and 1,829,995 with `ml-dsa-87`.
 
 ### Home, mirrors and bindings
 
 - **Home.** The `home` tag names one secp256k1 key. The owner publishes every state under it: the **canonical copy**, found with `{"kinds": [KIND_KEY_STATE], "authors": [home]}`. For existing users, home is their existing npub; for new accounts, `Host_0`. Home has no signing authority; it need not be a hot key and keeps working after `hot_min`.
 - **Mirrors.** Copies MAY be published under other keys or hosted elsewhere (`.well-known`, Blossom). Mirrors normally reuse the home copy's tags verbatim. They are backups and bind nothing.
-- **Moving home.** A new state MAY name a different home, for example after a signer holding both root and home key is stolen. The owner SHOULD keep publishing new states under the previous home too, for as long as they hold its key.
+- **Moving home.** A new state MAY name a different home, for example after a signer holding both root and home key is stolen. The owner SHOULD keep publishing new states under the previous home too, for as long as they hold its key, and SHOULD anchor the first state published under the new home (see [OpenTimestamps anchoring](#opentimestamps-anchoring)).
 - **Bindings.** A secp256k1 key is bound to `pq_id` only with both sides' consent:
   - the **home key**: named by `home` in a valid state **and** hosting a copy of it (its outer `sig` is its consent);
   - a **device key**: listed as a `schnorr-secp256k1` hot key **and** signing events that carry `["pq_id", pq_id, …]`.
@@ -289,7 +289,7 @@ or `+∞` if none apply.
 
 ### OpenTimestamps anchoring
 
-Owners SHOULD anchor the home copy of their first state with OpenTimestamps, using NIP-03's signature-bound v2 digest `SHA-256("nostr-ots-v2" ‖ id ‖ sig)` ([PR #2569](https://github.com/nostr-protocol/nips/pull/2569)), and keep the attestation available. An anchored home copy proves the npub consented to this identity while secp256k1 was intact; after the classical sunset, verifiers require one before attributing the npub's untagged events (see [Attribution](#attribution)).
+Owners SHOULD anchor the home copy of their first state with OpenTimestamps, using NIP-03's signature-bound v2 digest `SHA-256("nostr-ots-v2" ‖ id ‖ sig)` ([PR #2569](https://github.com/nostr-protocol/nips/pull/2569)), and keep the attestation available. An anchored home copy proves the npub consented to this identity while secp256k1 was intact; after the classical sunset, verifiers require one before attributing the npub's untagged events (see [Attribution](#attribution)). The anchor covers only the home key it was published under, so after moving home, owners SHOULD also anchor the first state published under the new home; otherwise the new home's untagged events lose attribution at the sunset.
 
 ## Signing Transcripts
 
@@ -329,7 +329,7 @@ A key-state `S` is valid when all of the following hold. Implementations MAY che
 
 ### Accepting states
 
-A verifier keeps, per `pq_id`: the **current state** `C` (its `(root_epoch, seq)`, state digest, revoked entries and `home`), at most one **tainted epoch**, and a flag **`home_seen`**: whether a copy of `C` has arrived under `C.home`. States are ordered by `(root_epoch, seq)` lexicographically, so a higher `root_epoch` wins regardless of `seq`; `created_at` plays no part. For every candidate `S`, from any source:
+A verifier keeps, per `pq_id`: the **current state** `C` (its `(root_epoch, seq)`, state digest, revoked entries and `home`), at most one **tainted epoch**, and a flag **`home_seen`**: whether a copy of `C` has arrived under `C.home`. For the post-sunset part of [Attribution](#attribution), it also keeps every valid copy of any state of the identity published under that state's home key, including copies S3–S5 don't adopt (older, forked, or dropping a revocation), so their attestations can be checked. States are ordered by `(root_epoch, seq)` lexicographically, so a higher `root_epoch` wins regardless of `seq`; `created_at` plays no part. For every candidate `S`, from any source:
 
 - **S1.** If `S` is not valid: reject it. `C` is unchanged; a junk copy means the state is unavailable there, not that it changed.
 - **S2.** If there is no `C`: accept. `home_seen = (S.pubkey == S.home)`.
@@ -371,7 +371,7 @@ In Phases 1–2 every event is an ordinary NIP-01 event with a valid outer BIP-3
 }
 ```
 
-A Schnorr device's event is the same without `pqsig`, with the device's hot key in `pubkey`. Sizes for a short note: 344 bytes plain, 487 with a `pq_id` tag, 3,747 with an `ml-dsa-44` `pqsig`.
+A Schnorr device's event is the same without `pqsig`, with the device's hot key in `pubkey`. Sizes for a short note: 344 bytes plain, 487 with a `pq_id` tag, and with a `pqsig` 3,747 (`ml-dsa-44`), 4,931 (`ml-dsa-65`) or 6,691 (`ml-dsa-87`).
 
 ### Carrier keys
 
@@ -382,8 +382,9 @@ An event authorized by `pqsig` still needs a valid outer signature for legacy re
 An event `E` is attributed to identity `X` if:
 
 1. `E` carries `["pq_id", X, …]`; or
-2. `E` carries no `pq_id` tag and no `pqsig`, and `E.pubkey` is the `home` of `X`'s current state `C`, and `C` lists `E.pubkey` as a `schnorr-secp256k1` hot key (any status), and `home_seen` is set for `C`. This covers an existing npub's past and present events. If several identities qualify, `X` is the one with the smallest `pq_id` (byte order).
+2. `E` carries no `pq_id` tag and no `pqsig`, and `E.pubkey` is the `home` of `X`'s current state `C`, and `C` lists `E.pubkey` as a `schnorr-secp256k1` hot key (any status), and `home_seen` is set for `C`. This covers an existing npub's past and present events.
    - **After the classical sunset** (`sunset[schnorr-secp256k1]` is configured and `now ≥` it), rule 2 additionally requires that the verifier holds an OpenTimestamps attestation, with a Bitcoin block time before the sunset, of a valid key-state of `X` published under that home key and naming it as home. After a secp256k1 break, a home copy could be forged for anyone's identity; an anchor from before the sunset can't be.
+   - If several identities meet every condition of rule 2 (including, after the sunset, the anchor), `X` is the one with the smallest `pq_id` (byte order).
 
 Other device keys must tag their events. An unattributed event is not a PQ event; clients handle it as today.
 
