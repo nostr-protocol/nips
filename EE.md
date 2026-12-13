@@ -53,7 +53,7 @@ The MLS protocol's job is to manage and evolve the cryptographic state of a grou
 
 ### Groups
 
-Groups are created by their first member, who then invites one or more other members. Groups evolve over time in blocks called `Epochs`. New epochs are proposed via one ore more `Proposal` messages and then committed to via a `Commit` message.
+Groups are created by their first member, who then invites one or more other members. Groups evolve over time in blocks called `Epochs`. New epochs are proposed via one or more `Proposal` messages and then committed to via a `Commit` message.
 
 ### Clients
 
@@ -136,7 +136,7 @@ A `Credential` also has an associated signing key. The initial signing key for a
 
 ## Nostr Group Data Extension
 
-As mentioned above, the `nostr_group_data` extension is a required MLS extension used to associate Nostr-specific data with an MLS group in a cryptographically secure and proveable way. This extension MUST be included as a required capability when creating a new group.
+As mentioned above, the `nostr_group_data` extension is a required MLS extension used to associate Nostr-specific data with an MLS group in a cryptographically secure and provable way. This extension MUST be included as a required capability when creating a new group.
 
 The extension stores the following data about the group:
 
@@ -270,7 +270,7 @@ Group Events are published using an ephemeral Nostr keypair to obfuscate the num
 
 ### Application Messages
 
-Application messages are the messages that are sent within the group by members. These are contained within the `MLSMessage` object. The format of these messages should be unsigned Nostr events of the appropriate kind. For normal DM or group messages, clents SHOULD use `kind: 9` chat message events. If the user reacts to a message, it would be a `kind: 7` event, and so on.
+Application messages are the messages that are sent within the group by members. These are contained within the `MLSMessage` object. The format of these messages should be unsigned Nostr events of the appropriate kind. For normal DM or group messages, clients SHOULD use `kind: 9` chat message events. If the user reacts to a message, it would be a `kind: 7` event, and so on.
 
 This means that once the application message has been decrypted and deserialized, clients can store those events and treat them as any other Nostr event, effectively creating a private Nostr feed of the group's activity and taking advantage of all the features of Nostr.
 

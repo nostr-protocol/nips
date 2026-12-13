@@ -124,7 +124,7 @@ The `server` MUST link the user's `pubkey` string as the owner of the file so to
 - `202 Accepted`: File upload is awaiting processing, see [Delayed Processing](#delayed-processing) section
 - `413 Payload Too Large`: File size exceeds limit
 - `400 Bad Request`: Form data is invalid or not supported.
-- `403 Forbidden`: User is not allowed to upload or the uploaded file hash didnt match the hash included in the `Authorization` header `payload` tag.
+- `403 Forbidden`: User is not allowed to upload or the uploaded file hash didn't match the hash included in the `Authorization` header `payload` tag.
 - `402 Payment Required`: Payment is required by the server, **this flow is undefined**.
 
 The upload response is a json object as follows:

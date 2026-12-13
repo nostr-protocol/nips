@@ -49,7 +49,7 @@ as choose the display order of badges on their profiles.
 The following tags MAY be present:
 
 - Zero or more ordered consecutive pairs of `a` and `e` tags referencing a kind `30009` Badge Definition and kind `8` Badge Award, respectively. Clients SHOULD
-ignore `a` without corresponding `e` tag and viceversa. Badge Awards referenced
+ignore `a` without corresponding `e` tag and vice versa. Badge Awards referenced
 by the `e` tags should contain the same `a` tag.
 
 ### Motivation
