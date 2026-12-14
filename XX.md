@@ -503,6 +503,7 @@ Legacy clients remain vulnerable indefinitely; `exp`, `hot_min`, revocations and
 
 - **No forward secrecy** for NIP-17 messages encrypted to a static `x-wing` key: a leaked `KEM_k` decrypts past messages sent to it. Use MLS-based protocols such as Marmot for forward secrecy and post-compromise security.
 - **Home-slot squatting.** A thief holding both the home key and the current root (one signer app) can keep re-publishing current-epoch states under home, which win NIP-01 replacement on legacy relays. The owner rotates and moves home; the rotation wins for every verifier that sees it (through upgraded relays, mirrors, `ks` and client caches), not for a fresh client that reads only the squatted slot on a legacy relay.
+- **Backdated revocations.** Whoever holds the current root can revoke a key with an early `revoked_at`, making the owner's own unanchored events from that key `unverified`. Revocations persist across rotations, so this can't be undone. The failure is deliberate: losing proof of authorship is safer than attributing a thief's events. Anchored events are unaffected.
 - **Withheld states.** A host or network attacker can withhold newer states from an isolated client. Mandatory `exp` on classical keys bounds the damage.
 
 ## Relationship to Existing Work
