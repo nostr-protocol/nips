@@ -102,7 +102,8 @@ NIPs listed here are not a protocol checklist. Nothing forces any software to im
 - [NIP-88: Polls](88.md)
 - [NIP-89: Recommended Application Handlers](89.md)
 - ~~[NIP-90: Data Vending Machines](90.md) --- **unrecommended**: this got totally out of control, prefer use-case-specific microstandards~~
-- [NIP-92: Media Attachments Metadata (`imeta`)](92.md)
+- [NIP-91: AND filters](91.md)
+- [NIP-92: Media Attachments](92.md)
 - [NIP-94: File Metadata](94.md)
 - ~~[NIP-96: HTTP File Storage Integration](96.md) --- **unrecommended**: replaced by Blossom~~
 - [NIP-98: HTTP Auth](98.md)
@@ -123,6 +124,17 @@ NIPs listed here are not a protocol checklist. Nothing forces any software to im
 ## Event Kinds
 
 For a human or machine-readable registry of most known event kinds refer to https://github.com/nostr-protocol/registry-of-kinds (or alternative registries following the same YAML schema). If you are using any kinds that you intend to be interoperable with other apps please submit their schema there.
+
+## Filters 
+
+| kind            | description                | NIP                      |
+| --------------- | -------------------------- | ------------------------ |
+| `authors`       | by pubkey                  | [01](01.md)              |
+| `ids`           | by ids                     | [01](01.md)              |
+| `kinds`         | by kinds                   | [01](01.md)              |
+| `#{}`           | by indexable tag (OR)      | [01](01.md)              |
+| `&{}`           | by indexable tag (AND)     | [91](91.md)              |
+| `search`        | by search times            | [50](50.md)              |
 
 ## Message types
 
