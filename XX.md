@@ -63,6 +63,47 @@ Every signed message in this NIP is built with one function. `‖` is byte conca
 enc(x_1, …, x_n) = u32be(len(x_1)) ‖ x_1 ‖ … ‖ u32be(len(x_n)) ‖ x_n
 ```
 
+## Key Derivation
+
+An attestation only carries the PQ public key, so verifying one never depends on how that key was generated. For backup and restore, this section defines how a 24-word BIP-39 mnemonic deterministically produces the key — including the mnemonic already used for the account's `npub` under [NIP-06](06.md). An implementation MAY support this derivation; if it does, it MUST produce exactly these values.
+
+`n` is the security parameter of the algorithm: 16 for `slh-dsa-sha2-128s`, 32 for `slh-dsa-sha2-256s`.
+
+1. **Mnemonic.** A canonical BIP-39 English phrase: 24 words, lowercase, separated by single spaces, NFKD-normalized. Phrases of 12 to 21 words MUST be refused: 128 bits of entropy is too weak for a key meant to outlive `secp256k1` under Grover's algorithm. The optional BIP-39 passphrase is the same NFKD-normalized passphrase NIP-06 would use for that mnemonic (empty by default).
+2. **BIP-39 seed** (64 bytes):
+   ```text
+   bip39_seed = PBKDF2-HMAC-SHA512(NFKD(mnemonic), NFKD("mnemonic" ‖ passphrase), 2048, 64)
+   ```
+3. **PQ seed** (`3n` bytes):
+   ```text
+   pq_seed = HKDF-SHA512(ikm = bip39_seed, salt = "nostr-pq-attest/v1",
+                         info = enc("nostr-pq-attest-v1/pq-seed", alg), L = 3n)
+   ```
+   `info` is the NIP-XX [framing](#framing) `enc()` of the ASCII label and the ASCII algorithm name, so the same phrase yields an independent key for each algorithm. `salt` is the ASCII bytes `nostr-pq-attest/v1`. HKDF is [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869) with HMAC-SHA-512.
+4. **Key pair** (FIPS 205). Split `pq_seed` into three equal `n`-byte parts and call `SLH-DSA.KeyGen_internal`:
+   ```text
+   SK.seed = pq_seed[0  : n  ]    SK.prf = pq_seed[n  : 2n ]    PK.seed = pq_seed[2n : 3n ]
+   (PK.seed, PK.root) = SLH-DSA.KeyGen_internal(SK.seed, SK.prf, PK.seed)
+   ```
+   `pk` in the `pq` tag is the full public key `PK.seed ‖ PK.root` (`2n` bytes); the secret key is the FIPS 205 expanded secret key.
+
+**Sibling of NIP-06.** Using an existing NIP-06 mnemonic is supported: the same `bip39_seed` is used by BIP-32 for the `nsec` and by the HKDF above for the PQ key. The two derivations are separate one-way functions with distinct labels, so neither key reveals the other. A PQ key MUST NOT be derived from the `nsec` or any BIP-32 child key of the seed: whoever holds that child can derive the PQ key. Reusing one mnemonic means one backup covers both keys, and a leaked phrase exposes both; a separate 24-word phrase gives custody isolation and SHOULD be used when the npub phrase is used hot on multiple devices.
+
+When no mnemonic is used, the `3n`-byte seed MUST come from a CSPRNG and be backed up in full.
+
+### Test Vector
+
+Mnemonic: `abandon` ×23 + `art` (24 words, empty passphrase). BIP-39 seed: `408b285c123836004f4b8842c89324c1f01382450c0d439af345ba7fc49acf705489c6fc77dbd4e3dc1dd8cc6bc9f043db8ada1e243c4a0eafb290d399480840`.
+
+- `slh-dsa-sha2-256s` (`n = 32`):
+  - `pq_seed`: `fa0e956ee1d18c744fb79455b50f6cb9bc7d1aa67bf7fe59362dc2b9b60a7bdff6dfc961a6e6f1b79f3c7995282eac6e34c7815f0a4103b9c3d3ec43a8636ec83eddb0a573d86c8e2d88ae835b2f75baa5b18c4c1db3a68c204b4e8c5711ded0`
+  - `pq` pk: `3eddb0a573d86c8e2d88ae835b2f75baa5b18c4c1db3a68c204b4e8c5711ded09ec68b8b116f0f3f0d2797b1d41029fec1e3da230f867bf02abe449d2613591d`
+  - base64 pk: `Pt2wpXPYbI4tiK6DWy91uqWxjEwds6aMIEtOjFcR3tCexouLEW8PPw0nl7HUECn+wePaIw+Ge/AqvkSdJhNZHQ==`
+- `slh-dsa-sha2-128s` (`n = 16`):
+  - `pq_seed`: `3a44450d4efac1f61b3ae8ad7ac52f2d77c81de562865c0e46c46de4784250173a6f9fbec4dabd8b437d1be47bb9431e`
+  - `pq` pk: `3a6f9fbec4dabd8b437d1be47bb9431e2971262eb8a66fa1a55bbdcde0a5afdf`
+  - base64 pk: `Om+fvsTavYtDfRvke7lDHilxJi64pm+hpVu9zeClr98=`
+
 ## Attestation Event
 
 An attestation for account `npub` is one **regular** event: it is never replaced, so every version stays on relays and can be referenced by id.
