@@ -8,7 +8,7 @@ Post-Quantum Rotatable Identities and Hybrid Encryption
 
 This NIP gives Nostr accounts **key rotation, per-device revocation and a post-quantum (PQ) identity anchor**, plus a PQ encryption key for direct messages. An account's whole key state lives in **one self-authenticating replaceable event**, signed by an offline hash-based root key, and everything works on unmodified NIP-01 relays.
 
-This document specifies Phases 1 and 2 (existing relays) completely enough to implement. Phase 3 (native PQ events) is described only at the architecture level. Test vectors, two reference implementations (Rust and TypeScript) and the measurements quoted below are at <https://github.com/erskingardner/nostr-pq>.
+This document specifies Phases 1 and 2 (existing relays) completely enough to implement. Phase 3 (native PQ events) is described only at the architecture level. Test vectors, two reference implementations (Rust and TypeScript) and the measurements quoted below are at <https://github.com/erskingardner/nostr-pq>. They predate three changes made here: the `Q` tag (there still named `pq_id`, so quoted sizes of key-states and tagged events are 4 bytes too large), the [binding](#home-mirrors-and-bindings) rule, and [Resolving Keys to Identities](#resolving-keys-to-identities).
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119.
 
@@ -26,6 +26,8 @@ Three choices achieve them together:
 1. **Separate signing from encryption.** No standardized PQ primitive does both, so an account has signing keys and a separate PQ **Encryption Key** (KEM).
 2. **Separate an offline root from rotatable hot keys.** An offline, hash-based **root key** (`slh-dsa-sha2-256s`) authorizes per-device **hot keys** in one replaceable **key-state** event. Hot keys default to today's `schnorr-secp256k1`, with PQ `ml-dsa-*` available now. A stolen device is revoked without losing the identity.
 3. **A permanent 32-byte identity hash.** `pq_id` commits to the first root and to a pre-committed chain of standby roots, so it never changes, even when the root itself is replaced, and it fits everywhere a Nostr `pubkey` does.
+
+**Why rotation and PQ belong together.** Moving to PQ already forces a new identifier: an `ml-dsa-44` public key is 1,312 bytes, so keeping 32-byte ids means using a hash and looking up the key behind it. Letting that lookup return a list of keys that can change is a small step. An id that is the hash of a single PQ key would make adding rotation, or replacing a PQ algorithm that turns out weak, a second identity migration for everyone. And the link from an npub to its PQ identity has to be made while a secp256k1 signature still proves something.
 
 ## Constants
 
@@ -208,7 +210,7 @@ Tags MUST appear in exactly this order, with exactly these element counts. Any o
 | Tag | Count | Rules |
 | --- | --- | --- |
 | `["v", "nostr-pq/v1"]` | 1 | |
-| `["pq_id", <hex 32>, <hex 1: nonce>]` | 1 | |
+| `["Q", <hex 32: pq_id>, <hex 1: nonce>]` | 1 | one letter, so relays index it |
 | `["root_epoch", <dec e>]` | 1 | `e ≤ MAX_ROOT_EPOCH` |
 | `["seq", <dec>]` | 1 | |
 | `["past_root", <alg>, <b64 pk>]` | exactly `e` | `R_0 … R_{e−1}` in order; the first is the genesis root |
@@ -232,7 +234,7 @@ Root algorithms: `slh-dsa-sha2-256s`. A key-state MUST NOT contain `pqsig`: `roo
 | `retired` | `retired_at`: REQUIRED | `retired_at ≤ created_at` |
 | `revoked` | `revoked_at`: REQUIRED | `revoked_at ≤ created_at` |
 
-- **`retired`** means a key was cleanly wiped. Retired entries SHOULD stay for as long as their history matters and MAY be dropped. Dropping one makes that key's old events invalid (verifiers can no longer find the key), and if it was the home key, its untagged events are no longer attributed to the identity.
+- **`retired`** means a key was cleanly wiped. Retired entries SHOULD stay for as long as their history matters and MAY be dropped. Dropping one makes that key's old events invalid (verifiers can no longer find the key), and if it was a home key that the state no longer names as `home`, the key is no longer [bound](#home-mirrors-and-bindings) to the identity.
 - **`revoked`** means it may be in a thief's hands. Revoked entries MUST stay in every later state with the same algorithm and key and a `revoked_at` no later than before; they never return to `active` or `retired`. (Moving `revoked_at` later would re-validate a thief's events in between.)
 - With `hot_min` present, no `active` entry may be classical.
 - **Sunset.** Verifiers are configured with an optional sunset time per classical algorithm (date TBD; see [Open Questions](#open-questions)). A state with `created_at ≥ sunset[alg]` may not have `active` entries of `alg`.
@@ -255,7 +257,7 @@ or `+∞` if none apply.
   "created_at": 1796292000,
   "tags": [
     ["v", "nostr-pq/v1"],
-    ["pq_id", "<hex 32>", "01"],
+    ["Q", "<hex 32: pq_id>", "01"],
     ["root_epoch", "1"],
     ["seq", "7"],
     ["past_root", "slh-dsa-sha2-256s", "<b64 64 B>"],
@@ -281,15 +283,16 @@ or `+∞` if none apply.
 - **Home.** The `home` tag names one secp256k1 key. The owner publishes every state under it: the **canonical copy**, found with `{"kinds": [KIND_KEY_STATE], "authors": [home]}`. For existing users, home is their existing npub; for new accounts, `Host_0`. Home has no signing authority; it need not be a hot key and keeps working after `hot_min`.
 - **Mirrors.** Copies MAY be published under other keys or hosted elsewhere (`.well-known`, Blossom). Mirrors normally reuse the home copy's tags verbatim. They are backups and bind nothing.
 - **Moving home.** A new state MAY name a different home, for example after a signer holding both root and home key is stolen. The owner SHOULD keep publishing new states under the previous home too, for as long as they hold its key, and SHOULD anchor the first state published under the new home (see [OpenTimestamps anchoring](#opentimestamps-anchoring)).
-- **Bindings.** A secp256k1 key is bound to `pq_id` only with both sides' consent:
-  - the **home key**: named by `home` in a valid state **and** hosting a copy of it (its outer `sig` is its consent);
-  - a **device key**: listed as a `schnorr-secp256k1` hot key **and** signing events that carry `["pq_id", pq_id, …]`.
+- **Bindings.** A **home copy** of `X` under `k` is a valid key-state of `X`, of any `(root_epoch, seq)`, with `pubkey == home == k`. It carries both sides' consent: `rootsig` names `k`, and the outer `sig` is `k` agreeing. A secp256k1 key `k` is **bound** to `X` when:
+  1. the verifier holds a home copy of `X` under `k`, and, after the classical sunset (`sunset[schnorr-secp256k1]` is configured and `now ≥` it), one that is [`anchored_before`](#verifying-an-event) the sunset; and
+  2. `X`'s current state still names `k`, as `home` or as a `schnorr-secp256k1` hot key of any status.
 
-  Without the home key's half, anyone could publish an identity naming someone else's npub as home and claim, or revoke, that npub's events.
+  Without `k`'s half, anyone could publish an identity naming someone else's npub as home and claim, or revoke, that npub's events. After a secp256k1 break that half could be forged, which is why the sunset requires an anchor. A binding outlives a move of home: a stolen npub is `revoked`, revoked entries never leave the state, so the npub stays bound and its thief can't escape the revocation by omitting tags. To release a key on purpose, move home and drop its `retired` entry.
+- **Conflicting claims.** If several identities meet both conditions for `k`, `k` is bound to the one with the **earliest claim**. A claim's time is the earliest the verifier can prove for any home copy of that identity under `k`: the Bitcoin block time of an OpenTimestamps attestation, or the time the verifier itself first received the copy. Equal times go to the smallest `pq_id` (byte order). This normally means the npub was stolen and the thief made an identity of their own, so clients MUST warn about it. Ordering by `pq_id` alone would let the thief grind a smaller one in about two tries.
 
 ### OpenTimestamps anchoring
 
-Owners SHOULD anchor the home copy of their first state with OpenTimestamps, using NIP-03's signature-bound v2 digest `SHA-256("nostr-ots-v2" ‖ id ‖ sig)` ([PR #2569](https://github.com/nostr-protocol/nips/pull/2569)), and keep the attestation available. An anchored home copy proves the npub consented to this identity while secp256k1 was intact; after the classical sunset, verifiers require one before attributing the npub's untagged events (see [Attribution](#attribution)). The anchor covers only the home key it was published under, so after moving home, owners SHOULD also anchor the first state published under the new home; otherwise the new home's untagged events lose attribution at the sunset.
+Owners SHOULD anchor the home copy of their first state with OpenTimestamps, using NIP-03's signature-bound v2 digest `SHA-256("nostr-ots-v2" ‖ id ‖ sig)` ([PR #2569](https://github.com/nostr-protocol/nips/pull/2569)), and keep the attestation available. An anchored home copy proves the npub consented to this identity while secp256k1 was intact; it also fixes the owner's claim to the npub ahead of any later thief's, and after the classical sunset a key isn't bound without one (see [Bindings](#home-mirrors-and-bindings)). This is one stamp at setup, not one per event. Home is a replaceable slot, so owners SHOULD also keep the anchored event itself and host it elsewhere. The anchor covers only the home key it was published under, so after moving home, owners SHOULD also anchor the first state published under the new home; otherwise the new home is no longer bound after the sunset.
 
 ## Signing Transcripts
 
@@ -329,13 +332,13 @@ A key-state `S` is valid when all of the following hold. Implementations MAY che
 
 ### Accepting states
 
-A verifier keeps, per `pq_id`: the **current state** `C` (its `(root_epoch, seq)`, state digest, revoked entries and `home`), at most one **tainted epoch**, and a flag **`home_seen`**: whether a copy of `C` has arrived under `C.home`. For the post-sunset part of [Attribution](#attribution), it also keeps every valid copy of any state of the identity published under that state's home key, including copies S3–S5 don't adopt (older, forked, or dropping a revocation), so their attestations can be checked. States are ordered by `(root_epoch, seq)` lexicographically, so a higher `root_epoch` wins regardless of `seq`; `created_at` plays no part. For every candidate `S`, from any source:
+A verifier keeps, per `pq_id`: the **current state** `C` (its `(root_epoch, seq)`, state digest, revoked entries and `home`), at most one **tainted epoch**, and a record of every [home copy](#home-mirrors-and-bindings) it has seen, including copies S3–S5 don't adopt (older, forked, or dropping a revocation). For each, the key, the event's `id` and `sig`, and the time first received are enough. States are ordered by `(root_epoch, seq)` lexicographically, so a higher `root_epoch` wins regardless of `seq`; `created_at` plays no part. For every candidate `S`, from any source:
 
 - **S1.** If `S` is not valid: reject it. `C` is unchanged; a junk copy means the state is unavailable there, not that it changed.
-- **S2.** If there is no `C`: accept. `home_seen = (S.pubkey == S.home)`.
+- **S2.** If there is no `C`: accept.
 - **S3.** If `(S.e, S.seq) < (C.e, C.seq)`: ignore it (downgrade).
-- **S4.** If `(S.e, S.seq) == (C.e, C.seq)`: if the state digests are equal, it is a duplicate (set `home_seen` if `S.pubkey == C.home`). Otherwise it is a **fork**: keep `C`, mark epoch `C.e` tainted, and keep both states as evidence.
-- **S5.** If `(S.e, S.seq) > (C.e, C.seq)`: every revoked entry of `C` must appear in `S` as revoked with the same algorithm and key and a `revoked_at` no later than in `C`, else reject `S`. Otherwise accept: `home_seen = (S.pubkey == S.home) or (C.home_seen and S.home == C.home)`, and clear the taint if `S.e` is above the tainted epoch.
+- **S4.** If `(S.e, S.seq) == (C.e, C.seq)`: if the state digests are equal, it is a duplicate. Otherwise it is a **fork**: keep `C`, mark epoch `C.e` tainted, and keep both states as evidence.
+- **S5.** If `(S.e, S.seq) > (C.e, C.seq)`: every revoked entry of `C` must appear in `S` as revoked with the same algorithm and key and a `revoked_at` no later than in `C`, else reject `S`. Otherwise accept, and clear the taint if `S.e` is above the tainted epoch.
 
 A **fork** means the current root is in two hands, and no later state in the same epoch can show which is the owner's. While an epoch is tainted, the verifier MUST warn about the identity and defer high-value actions (encrypting to its KEM key, trusting newly added hot keys) until it accepts a state with a **higher `root_epoch`**.
 
@@ -351,9 +354,9 @@ In Phases 1–2 every event is an ordinary NIP-01 event with a valid outer BIP-3
 
 ### Tags
 
-- `["pq_id", <hex 32: pq_id>, <hex 32: home>]`: attributes the event to `pq_id` and points at the canonical key-state copy. At most one; `pq_id` MUST be off-curve and `home` a valid x-only point.
+- `["Q", <hex 32: pq_id>, <hex 32: home>]`: attributes the event to `pq_id` and points at the canonical key-state copy. At most one; `pq_id` MUST be off-curve and `home` a valid x-only point. Relays index single-letter tags, so `{"#Q": [pq_id]}` finds an identity's tagged events from every device, including devices whose carrier key is listed nowhere.
 - `["ks", "<e>", "<seq>"]`: optional freshness hint.
-- `["pqsig", <hex key_id>, <b64 sig>]`: a PQ signature by the hot key with that `key_id`, using that key's algorithm. At most one, it MUST be the last tag, and it requires a `pq_id` tag. Key-states and `rootsig` never appear on daily events.
+- `["pqsig", <hex key_id>, <b64 sig>]`: a PQ signature by the hot key with that `key_id`, using that key's algorithm. At most one, it MUST be the last tag, and it requires a `Q` tag. Key-states and `rootsig` never appear on daily events.
 
 ```json
 {
@@ -361,7 +364,7 @@ In Phases 1–2 every event is an ordinary NIP-01 event with a valid outer BIP-3
   "pubkey": "<hex: device's carrier key>",
   "created_at": 1796300000,
   "tags": [
-    ["pq_id", "<hex 32: pq_id>", "<hex 32: home>"],
+    ["Q", "<hex 32: pq_id>", "<hex 32: home>"],
     ["ks", "1", "7"],
     ["pqsig", "<hex 8 B: key_id>", "<b64 2,420 B>"]
   ],
@@ -371,7 +374,7 @@ In Phases 1–2 every event is an ordinary NIP-01 event with a valid outer BIP-3
 }
 ```
 
-A Schnorr device's event is the same without `pqsig`, with the device's hot key in `pubkey`. Sizes for a short note: 344 bytes plain, 487 with a `pq_id` tag, and with a `pqsig` 3,747 (`ml-dsa-44`), 4,931 (`ml-dsa-65`) or 6,691 (`ml-dsa-87`).
+A Schnorr device's event is the same without `pqsig`, with the device's hot key in `pubkey`. Sizes for a short note: 344 bytes plain, 487 with a `Q` tag, and with a `pqsig` 3,747 (`ml-dsa-44`), 4,931 (`ml-dsa-65`) or 6,691 (`ml-dsa-87`).
 
 ### Carrier keys
 
@@ -381,10 +384,8 @@ An event authorized by `pqsig` still needs a valid outer signature for legacy re
 
 An event `E` is attributed to identity `X` if:
 
-1. `E` carries `["pq_id", X, …]`; or
-2. `E` carries no `pq_id` tag and no `pqsig`, and `E.pubkey` is the `home` of `X`'s current state `C`, and `C` lists `E.pubkey` as a `schnorr-secp256k1` hot key (any status), and `home_seen` is set for `C`. This covers an existing npub's past and present events.
-   - **After the classical sunset** (`sunset[schnorr-secp256k1]` is configured and `now ≥` it), rule 2 additionally requires that the verifier holds an OpenTimestamps attestation, with a Bitcoin block time before the sunset, of a valid key-state of `X` published under that home key and naming it as home. After a secp256k1 break, a home copy could be forged for anyone's identity; an anchor from before the sunset can't be.
-   - If several identities meet every condition of rule 2 (including, after the sunset, the anchor), `X` is the one with the smallest `pq_id` (byte order).
+1. `E` carries `["Q", X, …]`; or
+2. `E` carries no `Q` tag and no `pqsig`, `E.pubkey` is [bound](#home-mirrors-and-bindings) to `X`, and `X`'s current state `C` lists `E.pubkey` as a `schnorr-secp256k1` hot key (any status). This covers an existing npub's past and present events, including a thief's after the npub is revoked.
 
 Other device keys must tag their events. An unattributed event is not a PQ event; clients handle it as today.
 
@@ -393,7 +394,7 @@ Other device keys must tag their events. An unattributed event is not a PQ event
 Given `E`, the verifier's state, `now`, the `sunset` map and the anchor oracle, the outcome is one of `valid`, `valid_historical`, `unverified`, `unsupported`, `need_state`, `not_pq` or `invalid`, plus two flags once `X` is known: **stale** (from `ks`) and **tainted** (from forks).
 
 1. **NIP-01 validity**, as for key-states. An event of kind `KIND_KEY_STATE` is invalid here; key-states are handled above.
-2. **Tags** follow [Tags](#tags-1): no `rootsig`; at most one well-formed `pq_id`; at most one `pqsig`, last, with a `pq_id` tag, a 16-hex `key_id` and canonical base64.
+2. **Tags** follow [Tags](#tags-1): no `rootsig`; at most one well-formed `Q`; at most one `pqsig`, last, with a `Q` tag, a 16-hex `key_id` and canonical base64.
 3. **Attribution:** none → `not_pq`. No accepted state for `X` → `need_state`.
 4. **The key `K`:**
    - **`pqsig` path:** `K` is the hot entry whose computed `key_id` matches (else invalid); `K.alg` MUST be post-quantum (else invalid). If the verifier doesn't implement `K.alg` (an optional algorithm), the outcome is `unsupported`. Otherwise the signature MUST have `K.alg`'s length and verify under `K.pk` over `M` with `P = hot` (else invalid). An event with a bad `pqsig` MUST NOT fall back to the Schnorr path: that would let anyone who strips `pqsig` and forges secp256k1 downgrade it.
@@ -405,7 +406,21 @@ Given `E`, the verifier's state, `now`, the `sunset` map and the anchor oracle, 
 
 `unverified` is not `invalid`: it means the event can't be shown to predate its key's end of validity. Requiring anchors for every expired or retired key would make nearly all of today's history unverified, so anchors are needed only where there is reason for doubt. `unsupported` means the verifier can't check the algorithm; clients SHOULD show such events as unverified rather than hide them. Clients MAY show events from recently expired, unrevoked keys with a warning; that is display policy.
 
-**Anchors.** `anchored_before(E, t)` is true when there is a valid OpenTimestamps attestation of `E`'s NIP-03 v2 digest whose Bitcoin block time is before `t`.
+**Anchors.** `anchored_before(E, t)` is true when there is a valid OpenTimestamps attestation of `E`'s NIP-03 v2 digest whose Bitcoin block time is before `t`, or when the verifier itself received `E` before `t` by its own clock and kept a record of it. The second case needs no OpenTimestamps: a client or relay that already held a post before its key was stolen keeps trusting it. It MUST rest on the verifier's own record, never on `created_at` or someone else's word.
+
+## Resolving Keys to Identities
+
+Follows, mutes and web-of-trust scores name a secp256k1 key today. The key-state is the point where they aggregate: upgraded clients and services resolve the key to its identity, so what others have attached to an npub covers every key the identity uses, now or later, and survives losing any of them.
+
+- **Resolving.** A reference to `k` (a `p` tag, for example) means `X` if `k` is [bound](#home-mirrors-and-bindings) to `X`, and means just `k` otherwise. A reference to an off-curve value is a `pq_id` itself. Device and carrier keys are not bound: their events name the identity in `Q`.
+- **Referring.** When a user follows, mutes, mentions, replies to or zaps the author of an event attributed to `X`, clients SHOULD put `X`'s `home` in the `p` tag, not the device or carrier key that signed the event. Legacy clients will still name the signing key, so the owner's clients SHOULD watch `#p` for home and for every key their devices sign with.
+- **Lists.** In follow lists (`kind: 3`), mute lists (`kind: 10000`) and follow sets (`kind: 30000`), clients SHOULD record the identity as a fifth element: `["p", <key>, <relay>, <petname>, <pq_id>]`, with `""` for unused elements. `<key>` is for legacy clients: the home if it is also a hot key (an existing npub), otherwise the key that signed the event the user acted on. Legacy clients keep using it; upgraded clients use `pq_id`, which takes precedence and pins the identity the user meant even if the npub is later stolen. If a legacy client drops the element, upgraded clients resolve the key and add it back. When that key is revoked or retired, clients SHOULD replace it at the next write.
+- **Follows.** Following `X` means following all its keys: clients query `{"#Q": [pq_id]}` plus `{"authors": [<every key bound to X>]}` for untagged events. Follower counts count identities on both sides, so someone who follows two keys of `X`, or follows `X` from two devices, counts once.
+- **Mutes.** A mute of `X` covers every event attributed to `X`, including from keys added later, so rotating keys doesn't evade it. Revoking a muted key doesn't lift the mute either; clients SHOULD tell the user about the revocation, in case they muted a thief.
+- **Scores.** Scores attach to `pq_id`. Only `valid` and `valid_historical` events count towards them, so a stolen key stops earning at its `revoked_at` while the identity keeps its standing. Providers SHOULD publish [NIP-85](85.md) assertions with `pq_id` as the subject (and MAY duplicate them under `home` for legacy clients). How to weigh reports against events a revocation disowns is provider policy, because an owner can backdate `revoked_at`.
+- **Replaceable events.** For each `(pq_id, kind)`, or `(pq_id, kind, d)` for addressable kinds, the current version is the one with the highest `created_at` among `valid` and `valid_historical` events attributed to the identity, with NIP-01's lowest-`id` tie-break. Key-states are excluded. Clients MUST resolve the current version across all devices before editing it, or they will overwrite another device's changes.
+
+Anyone can put someone else's `pq_id` in a `Q` tag. Such events are `invalid` and clients drop them, but on relays that don't run the [optional policy](#relays) they can crowd a query's `limit`. Clients SHOULD page past them, and MAY also query the Schnorr hot keys in the key-state by `authors`. Services MAY do the aggregation for clients: key-states and events are self-authenticating, so a service can withhold them but not forge them.
 
 ## Expiry, Renewal and Sunset
 
@@ -421,9 +436,9 @@ Nostr has no global consensus, so there is no global kill switch. Classical hot 
 
 - **Genesis.** Obtain `pq_seed`; derive `R_0 … R_N` (standbys optionally from a standby seed); compute the chain and `pq_id` with the minimal nonce; choose the home key (the existing npub, or `Host_0`). Publish a `seq = 0` state under home that lists the existing npub, if any, as an active Schnorr hot key, and SHOULD anchor it. Keep `pq_seed` and the standby seed offline; the signer holds `R_0`'s derived seed and the home key. With the default chain of 10, genesis takes about 0.1 s natively and 1.4 s in a phone browser.
 - **Add, renew, retire, revoke, `hot_min`, KEM change.** Build the new state with `seq + 1` and a strictly greater `created_at`, sign `rootsig` with the current root, and publish under home (and mirrors).
-- **Stolen device.** Publish `seq + 1` with its key `revoked` and `revoked_at` set to when it was lost. The identity, followers and history are intact.
+- **Stolen device.** Publish `seq + 1` with its key `revoked` and `revoked_at` set to when it was lost. The identity and its followers are intact for upgraded clients; legacy clients keep following the stolen key if it was the npub. Posts from that key stay `valid_historical` where they are anchored or the verifier already held them, and are `unverified` elsewhere. Owners SHOULD re-sign their current profile, follow list and other replaceable events with another hot key.
 - **Root rotation `e → e+1`** (requires `next_root ≠ CHAIN_END`). From the offline seed, re-derive `R_{e+1}` and `next_{e+1}`. Move `R_e` into a new `past_root` tag; set `root = R_{e+1}`, `next_root = next_{e+1}` and `root_epoch = e+1`; `seq` SHOULD keep increasing. Sign with `R_{e+1}`. A thief holding `R_e` can't do this, because they lack `R_{e+1}`. If a signer was compromised, the same state SHOULD move `home` to a fresh key (for example the next `Host_k`) and revoke every hot key the signer held.
-- **Moving to PQ-only.** Authorize an `ml-dsa-*` key on each device, then publish a state with `hot_min` in which every classical key is retired or revoked. Devices keep their old Schnorr key as carrier and add `pq_id` and `pqsig` tags.
+- **Moving to PQ-only.** Authorize an `ml-dsa-*` key on each device, then publish a state with `hot_min` in which every classical key is retired or revoked. Devices keep their old Schnorr key as carrier and add `Q` and `pqsig` tags.
 - **Restoring after losing every device.** Re-derive everything from the seed, fetch the latest state for its epoch, `seq` and revocations, revoke the lost devices and authorize new ones. If the latest state can't be found, rotate to the next standby: a higher epoch wins without knowing the old `seq`.
 
 ## Relays
@@ -448,8 +463,9 @@ So typical accounts work on every relay today, but moving devices to `ml-dsa-*` 
 
 Verifying a key-state is cheap (0.32 ms natively; 1.1–2.9 ms in a desktop browser; 1.8–2.6 ms on an iPhone 16e), but each is about 42 KB, almost all `rootsig`, and SLH-DSA signatures don't compress. A fresh client following 1,000 PQ accounts fetches about 42 MB (17 s at 20 Mbit/s) and verifies them in 0.3 s (Rust) to 3.5 s (TypeScript) on one core. Clients SHOULD:
 
-- fetch a key-state only when an event about to be shown names an identity with a `pq_id` tag; to learn whether a followed account has upgraded, query for key-states under its pubkey and cache a negative answer for a while;
-- verify each state once, keep the per-`pq_id` record (`C`, `home_seen`, taint), and skip event ids already accepted;
+- fetch a key-state only when an event about to be shown names an identity with a `Q` tag; to learn whether a followed account has upgraded, query for key-states under its pubkey and cache a negative answer for a while;
+- once `pq_id` is known, look key-states up with `{"kinds": [KIND_KEY_STATE], "#Q": [pq_id]}`, which finds every copy whichever key hosts it, even if a thief has overwritten the one under home;
+- verify each state once, keep the per-`pq_id` record (`C`, taint, home copies), and skip event ids already accepted;
 - refetch when `ks` says a state is stale, and otherwise on a slow timer;
 - verify off the UI thread: without a JIT a key-state verify takes 35–120 ms.
 
@@ -471,7 +487,7 @@ The envelope itself is specified separately. It MUST pin the X-Wing draft, the K
 
 ### Phase 2: enforcement and opt-in PQ signing *(existing relays)*
 
-1. Devices sign with their own hot keys and `pq_id` tags; upgraded clients attribute and verify events, enforce `exp`, `hot_min`, revocation and sunset, and follow `ks`.
+1. Devices sign with their own hot keys and `Q` tags; upgraded clients attribute and verify events, enforce `exp`, `hot_min`, revocation and sunset, and follow `ks`.
 2. Accounts opt into `ml-dsa-*` with `pqsig`, starting with identity-critical events: `kind: 0`, `3`, `10002`, `10050`, KeyPackages, backup pointers and NIP-46 RPCs. (Key-states never carry `pqsig`.)
 3. Legacy relays keep validating the outer `sig` unchanged; upgraded relays MAY enforce the optional policy above.
 
@@ -494,7 +510,7 @@ Legacy clients remain vulnerable indefinitely; `exp`, `hot_min`, revocations and
 
 ## Privacy Considerations
 
-- **Device linkage.** The `pq_id` tag publicly groups every device's events under one identity, and each `key_id` links the events one PQ key signs. Sharing one hot key across apps links those apps; per-device keys trade linkage for clean revocation.
+- **Device linkage.** The `Q` tag publicly groups every device's events under one identity, and relays index it, so one query lists them all. Each `key_id` links the events one PQ key signs. Sharing one hot key across apps links those apps; per-device keys trade linkage for clean revocation.
 - **Rotation metadata.** `ks` and key-state updates expose when keys are added, renewed or revoked. Clients MAY omit `ks` where that matters more than freshness.
 - **Public upgrade status.** Whether an account uses PQ keys, `hot_min` or classical keys is public.
 - **Public by construction.** Key-states are meant to be mirrored and fetched by anyone: no device names, locations or signer endpoints belong in them.
@@ -504,6 +520,7 @@ Legacy clients remain vulnerable indefinitely; `exp`, `hot_min`, revocations and
 - **No forward secrecy** for NIP-17 messages encrypted to a static `x-wing` key: a leaked `KEM_k` decrypts past messages sent to it. Use MLS-based protocols such as Marmot for forward secrecy and post-compromise security.
 - **Home-slot squatting.** A thief holding both the home key and the current root (one signer app) can keep re-publishing current-epoch states under home, which win NIP-01 replacement on legacy relays. The owner rotates and moves home; the rotation wins for every verifier that sees it (through upgraded relays, mirrors, `ks` and client caches), not for a fresh client that reads only the squatted slot on a legacy relay.
 - **Backdated revocations.** Whoever holds the current root can revoke a key with an early `revoked_at`, making the owner's own unanchored events from that key `unverified`. Revocations persist across rotations, so this can't be undone. The failure is deliberate: losing proof of authorship is safer than attributing a thief's events. Anchored events are unaffected.
+- **An npub can't be re-bound after total loss.** The earliest claim to an npub wins, so an owner who loses both the seed and the signer holding the current root can't bind the same npub to a new identity.
 - **Withheld states.** A host or network attacker can withhold newer states from an isolated client. Mandatory `exp` on classical keys bounds the damage.
 
 ## Relationship to Existing Work
@@ -521,7 +538,7 @@ Legacy clients remain vulnerable indefinitely; `exp`, `hot_min`, revocations and
 
 1. **Key-state kind.** The provisional `KIND_KEY_STATE` collides with #2434's format; reuse and extend it, or allocate a new kind?
 2. **Phase 3 envelope.** Pending convergence with #2575's `"v1:" + base64url(suite_id ‖ …)` `sig` container. The `rootsig` transcript is already Phase 3-ready.
-3. **Replaceable events from several devices.** How upgraded clients merge `kind: 0`, `3`, `10002` and similar events published by different device keys of one identity (proposed: latest `created_at` among `valid` attributed events). Per-device signing (option (b) in earlier drafts) is itself provisional.
+3. **Per-device signing.** Each device signing with its own key is provisional, and so are the rules built on it in [Resolving Keys to Identities](#resolving-keys-to-identities): the fifth `p` element, and latest-`created_at` merging, which loses concurrent edits from two devices.
 4. **Standby chain exhaustion.** After `N` rotations the identity can't rotate again; a later version could let the last root sign a fresh chain.
 5. **Root custody.** Should signers hold only a delegated key that can authorize and renew hot keys but not sign states, keeping the current root offline too?
 6. **Dates and encodings.** The sunset date and default `exp`; the OpenTimestamps proof profile and how attestations for home copies are found (for example NIP-03 attestation events); NIP-19 prefixes for `pq_id` (`nid1…` / `npq1…`) and `pq_seed` (`npqsec1…`, all letters, avoiding `npub2` which renders as `npub21…`); and a NIP-49 v2 `ncryptsec` bundling `nsec` and `pq_seed`.
