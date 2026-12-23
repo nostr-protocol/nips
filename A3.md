@@ -43,7 +43,7 @@ For each `payto` tag in kind `10133` events, clients can render the payment addr
 
 Possible rendered URIs:
 - `bitcoin:bc1qxq66e0t8d7ugdecwnmv58e90tpry23nc84pg9k`
-- `payto://nano/nano_1dctqbmqxfppo9pswbm6kg9d4s4mbraqn8i4m7ob9gnzz91aurmuho48jx3c`
+- `nano:nano_1dctqbmqxfppo9pswbm6kg9d4s4mbraqn8i4m7ob9gnzz91aurmuho48jx3c`
 - `payto://unknowntype/l7tbta5b9xze6ckkfc99uohzxd009b0r`
 
 ## Commonly Used Tags
