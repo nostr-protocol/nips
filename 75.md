@@ -16,7 +16,7 @@ The `.content` contains a human-readable description of the goal.
 
 The following tags are defined as REQUIRED.
 
-- `amount` - target amount in milisats.
+- `amount` - target amount in millisats.
 - `relays` - a list of relays the zaps to this goal will be sent to and tallied from.
 
 Example event:
