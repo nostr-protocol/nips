@@ -98,6 +98,22 @@ Relays MUST set the `sub` property on the issued JWT (called "identity" in the s
 
 In order to inform clients about relay support for AV (so they can display that option for users when creating or editing groups) relays should serve a status code `204` at `https://relay.tld/.well-known/nip29/livekit`.
 
+### Reactions in AV spaces
+
+Clients MAY let participants send emoji reactions during a call. A reaction is not a Nostr event. It is a LiveKit data message, so it is not signed, published to relays or stored, and it reaches only the people currently in the room.
+
+A reaction MUST be sent as a single reliable data message to the whole room on the topic `nostr.reaction`. Clients MUST NOT use LiveKit text or byte streams for reactions, because any participant could then make every receiver hold an unbounded stream open.
+
+The payload is plain UTF-8 text and nothing else: either one unicode emoji, such as `🎉`, or one `https` URL of a custom emoji image, such as `https://example.org/parrot.gif`.
+
+Receivers MUST discard messages that arrive from a participant the receiver doesn't yet recognize, and payloads that are neither an emoji nor an `https` URL. Clients that do not render custom emoji images MAY discard URL payloads.
+
+The sender is the public key formed by the first 64 characters of the message's participant identity (see the JWT `sub` requirement above), not the full identity, which may carry a per-device suffix. Clients SHOULD hide reactions from users the receiver has muted or blocked.
+
+Sending requires the `canPublishData` grant. Relays SHOULD omit it from listen-only tokens, and clients SHOULD hide the reaction control when it is missing.
+
+Clients SHOULD show a reaction for a few seconds and SHOULD rate-limit reactions per sender. LiveKit already numbers reliable packets, resends them after a resume and drops repeats, so a sender MUST NOT retry a failed send. A sender SHOULD show its own reaction immediately. Reactions are not replayed to participants who join later. How a reaction is displayed is left to each client.
+
 ## Event definitions
 
 These are the events expected to be found in NIP-29 groups.
