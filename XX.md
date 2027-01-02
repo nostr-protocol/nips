@@ -8,7 +8,7 @@ Post-Quantum Rotatable Identities and Hybrid Encryption
 
 This NIP gives Nostr accounts **key rotation, per-device revocation and a post-quantum (PQ) identity anchor**, plus a PQ encryption key for direct messages. An account's whole key state lives in **one self-authenticating replaceable event**, signed by an offline hash-based root key, and everything works on unmodified NIP-01 relays.
 
-This document specifies Phases 1 and 2 (existing relays) completely enough to implement. Phase 3 (native PQ events) is described only at the architecture level. Test vectors, two reference implementations (Rust and TypeScript) and the measurements quoted below are at <https://github.com/erskingardner/nostr-pq>. They predate three changes made here: the `Q` tag (there still named `pq_id`, so quoted sizes of key-states and tagged events are 4 bytes too large), the [binding](#home-mirrors-and-bindings) rule, and [Resolving Keys to Identities](#resolving-keys-to-identities).
+This document specifies Phases 1 and 2 (existing relays) completely enough to implement. Phase 3 (native PQ events) is described only at the architecture level. Test vectors, two reference implementations (Rust and TypeScript), a relay policy plugin, a standalone NIP-85 aggregation service and the measurements quoted below are at <https://github.com/erskingardner/nostr-pq>.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119.
 
@@ -27,7 +27,7 @@ Three choices achieve them together:
 2. **Separate an offline root from rotatable hot keys.** An offline, hash-based **root key** (`slh-dsa-sha2-256s`) authorizes per-device **hot keys** in one replaceable **key-state** event. Hot keys default to today's `schnorr-secp256k1`, with PQ `ml-dsa-*` available now. A stolen device is revoked without losing the identity.
 3. **A permanent 32-byte identity hash.** `pq_id` commits to the first root and to a pre-committed chain of standby roots, so it never changes, even when the root itself is replaced, and it fits everywhere a Nostr `pubkey` does.
 
-**Why rotation and PQ belong together.** Moving to PQ already forces a new identifier: an `ml-dsa-44` public key is 1,312 bytes, so keeping 32-byte ids means using a hash and looking up the key behind it. Letting that lookup return a list of keys that can change is a small step. An id that is the hash of a single PQ key would make adding rotation, or replacing a PQ algorithm that turns out weak, a second identity migration for everyone. And the link from an npub to its PQ identity has to be made while a secp256k1 signature still proves something.
+**Why rotation and PQ belong together.** Moving to PQ already forces a new identifier: an `ml-dsa-44` public key is 1,312 bytes, so keeping 32-byte ids means either carrying the full public key in every event or hashing it and looking up the key behind it. Once an account has that lookup (or any npub-to-PQ binding during the transition), letting it return a list of keys that can change is a small step. Making the id a hash of a single PQ key would force a second identity migration later whenever we want rotation or need to replace a PQ algorithm that weakens. And the link from an npub to its PQ identity has to be made while a secp256k1 signature still proves something.
 
 ## Constants
 
@@ -276,7 +276,7 @@ or `+∞` if none apply.
 }
 ```
 
-**Sizes (measured).** A state with one Schnorr hot key and an X-Wing key is 42,235 bytes, 39,739 of them `rootsig`. Each Schnorr hot entry adds 97 bytes, each `ml-dsa-44` entry 1,784, and each rotation (`past_root`) 125. Three Schnorr devices come to 42.4 KB and 30 to 45.0 KB; three `ml-dsa-44` devices to 47.5 KB and 30 to 95.7 KB. An `ml-dsa-65` entry adds 2,636 bytes and an `ml-dsa-87` entry 3,488. The largest state the limits allow (512 hot keys at epoch 16) is 957,547 bytes with `ml-dsa-44` keys, 1,393,771 with `ml-dsa-65` and 1,829,995 with `ml-dsa-87`.
+**Sizes (measured).** A state with one Schnorr hot key and an X-Wing key is 42,231 bytes, 39,739 of them `rootsig`. Each Schnorr hot entry adds 97 bytes, each `ml-dsa-44` entry 1,784, and each rotation (`past_root`) 125. Three Schnorr devices come to 42.4 KB and 30 to 45.0 KB; three `ml-dsa-44` devices to 47.5 KB and 30 to 95.7 KB. An `ml-dsa-65` entry adds 2,636 bytes and an `ml-dsa-87` entry 3,488. The largest state the limits allow (512 hot keys at epoch 16) is 957,543 bytes with `ml-dsa-44` keys, 1,393,767 with `ml-dsa-65` and 1,829,991 with `ml-dsa-87`.
 
 ### Home, mirrors and bindings
 
@@ -342,7 +342,7 @@ A verifier keeps, per `pq_id`: the **current state** `C` (its `(root_epoch, seq)
 
 A **fork** means the current root is in two hands, and no later state in the same epoch can show which is the owner's. While an epoch is tainted, the verifier MUST warn about the identity and defer high-value actions (encrypting to its KEM key, trusting newly added hot keys) until it accepts a state with a **higher `root_epoch`**.
 
-Clients SHOULD fetch key-states from at least two places (the home named in the event, the home named inside any copy found, mirrors, `.well-known`, Blossom) and feed every copy through S1–S5.
+To catch withheld states and forks, clients SHOULD check at least two independent sources (the home named in the event, the home named inside any copy found, mirrors, `.well-known`, Blossom) and feed every copy through S1–S5. To avoid downloading the same ~42 KB state twice on cold start, a client MAY query the second source with `since` set to the accepted state's `created_at + 1` (fetching a full copy only when something newer exists), noting that `since` alone won't surface a conflicting state with an older `created_at`.
 
 ### Freshness (`ks`)
 
@@ -374,7 +374,7 @@ In Phases 1–2 every event is an ordinary NIP-01 event with a valid outer BIP-3
 }
 ```
 
-A Schnorr device's event is the same without `pqsig`, with the device's hot key in `pubkey`. Sizes for a short note: 344 bytes plain, 487 with a `Q` tag, and with a `pqsig` 3,747 (`ml-dsa-44`), 4,931 (`ml-dsa-65`) or 6,691 (`ml-dsa-87`).
+A Schnorr device's event is the same without `pqsig`, with the device's hot key in `pubkey`. Sizes for a short note: 344 bytes plain, 483 with a `Q` tag, and with a `pqsig` 3,743 (`ml-dsa-44`), 4,927 (`ml-dsa-65`) or 6,687 (`ml-dsa-87`).
 
 ### Carrier keys
 
@@ -458,18 +458,36 @@ So typical accounts work on every relay today, but moving devices to `ml-dsa-*` 
 
 - Key-states: reject invalid ones (this blocks junk overwrites by anyone who has broken a hosting key); reject downgrades below the relay's current state even with a newer `created_at`; reject a fork (same `(root_epoch, seq)`, different state digest) or a dropped revocation, keeping the first state seen; otherwise accept, with normal replaceable semantics per `(pubkey, kind)`.
 - Daily events: reject `invalid` and `unverified` outcomes; accept `valid` and `valid_historical`; accept `need_state` and `unsupported` by default (or reject them under a stricter policy); handle `not_pq` as today.
+- Revocation cleanup: when an accepted state revokes a key (or moves `revoked_at` earlier), an upgraded relay SHOULD re-evaluate stored events attributed to that identity and stop serving any that are now `invalid` or `unverified` (counting its own receipt time for `anchored_before`).
+- Verification DoS: relays and clients MUST run cheap checks (outer BIP-340 signature, tag layout, known `key_id` lookup, `created_at < T_end(K)`) before PQ signature verification, and relays SHOULD rate-limit invalid key-state submissions and unknown-`pq_id` traffic.
+- Strict-relay advertisement: a relay that enforces this policy on every `Q`-tagged event it serves (not serving `need_state` events without first verifying them, and running revocation cleanup) SHOULD advertise that guarantee in NIP-11 (field name TBD).
 
 ## Fetching Key-States Efficiently
 
-Verifying a key-state is cheap (0.32 ms natively; 1.1–2.9 ms in a desktop browser; 1.8–2.6 ms on an iPhone 16e), but each is about 42 KB, almost all `rootsig`, and SLH-DSA signatures don't compress. A fresh client following 1,000 PQ accounts fetches about 42 MB (17 s at 20 Mbit/s) and verifies them in 0.3 s (Rust) to 3.5 s (TypeScript) on one core. Clients SHOULD:
+Verifying a key-state is cheap (0.32 ms natively; 1.1–2.9 ms in a desktop browser; 1.8–2.6 ms on an iPhone 16e), but each is about 42 KB, almost all `rootsig`, and SLH-DSA signatures don't compress. A fresh client following 1,000 PQ accounts fetches about 42 MB (17 s at 20 Mbit/s) and verifies them in 0.3 s (Rust) to 3.5 s (TypeScript) on one core.
 
-- fetch a key-state only when an event about to be shown names an identity with a `Q` tag; to learn whether a followed account has upgraded, query for key-states under its pubkey and cache a negative answer for a while;
+**Who checks what.** Phones do not have to download and verify every stranger's key-state in a 500-reply thread. Servers (relays and indexers) have the bandwidth and uptime to carry the bulk state — 100,000 identities is ~4.2 GB of key-states and ~30 s of one-core verification once — while clients keep direct verification where impersonation hurts most:
+
+| Scope | Who verifies key-state | Notes |
+| --- | --- | --- |
+| Event signatures (outer `sig`, `pqsig`) | Client, as today | Cheap (~15–70 µs native) |
+| Follows | Client, once per state change | ~2–3 KB persisted per identity after dropping `rootsig` |
+| DM `kem` keys and payment/zap targets | **Always the client** | A dishonest relay could swap a DM `kem` key and read messages |
+| Strangers, reactions, large threads | Strict upgraded relay (or NIP-85 indexer) + random spot checks | Client verifies a random sample against a key-state from a *different* relay and flags or drops relays that serve forged attributions |
+| Full / paranoid mode | Client verifies everything | Optional setting for users who don't rely on relays at all |
+
+Because key-states are self-authenticating (`rootsig` → `pq_id`), a relay can never forge an identity change for anyone the client verified directly; at worst it can withhold a newer state (bounded by `exp`). For unfollowed strangers, relying on a relay trades bandwidth for the risk of a relay misattributing a post until a spot check catches it, which is why follows, DM keys and payments stay verified on the client.
+
+**Caching and refresh.** Clients SHOULD:
+
+- fetch a key-state only when an event about to be shown names an identity with a `Q` tag (or for a followed account); to learn whether a followed account has upgraded, query for key-states under its pubkey and cache a negative answer for a while;
 - once `pq_id` is known, look key-states up with `{"kinds": [KIND_KEY_STATE], "#Q": [pq_id]}`, which finds every copy whichever key hosts it, even if a thief has overwritten the one under home;
-- verify each state once, keep the per-`pq_id` record (`C`, taint, home copies), and skip event ids already accepted;
+- verify each state once, persist only the compact per-`pq_id` record (`C`, active/revoked keys, `kem`, taint, home copies — roughly 2–3 KB per identity, dropping the ~40 KB `rootsig`), and skip event ids already accepted;
+- re-evaluate cached events only when that identity's key-state actually changes, and only for that identity;
 - refetch when `ks` says a state is stale, and otherwise on a slow timer;
 - verify off the UI thread: without a JIT a key-state verify takes 35–120 ms.
 
-Trusted indexers MAY serve compact attestations of verified states (for example as NIP-85 trusted assertions) for faster cold starts, while clients verify raw states for high-value contacts.
+Trusted indexers MAY serve compact attestations of verified states (for example as NIP-85 trusted assertions) for faster cold starts, while clients verify raw states for follows, DMs and other high-value contacts.
 
 ## Encryption (Phase 1)
 
@@ -520,6 +538,8 @@ Legacy clients remain vulnerable indefinitely; `exp`, `hot_min`, revocations and
 - **No forward secrecy** for NIP-17 messages encrypted to a static `x-wing` key: a leaked `KEM_k` decrypts past messages sent to it. Use MLS-based protocols such as Marmot for forward secrecy and post-compromise security.
 - **Home-slot squatting.** A thief holding both the home key and the current root (one signer app) can keep re-publishing current-epoch states under home, which win NIP-01 replacement on legacy relays. The owner rotates and moves home; the rotation wins for every verifier that sees it (through upgraded relays, mirrors, `ks` and client caches), not for a fresh client that reads only the squatted slot on a legacy relay.
 - **Backdated revocations.** Whoever holds the current root can revoke a key with an early `revoked_at`, making the owner's own unanchored events from that key `unverified`. Revocations persist across rotations, so this can't be undone. The failure is deliberate: losing proof of authorship is safer than attributing a thief's events. Anchored events are unaffected.
+- **Pre-anchored event stockpiles.** A thief who steals a hot key quietly can sign events and OpenTimestamps-anchor their hashes before the theft is noticed, then publish them after revocation. Any event anchored before `revoked_at` verifies as `valid_historical`. The only defense is setting `revoked_at` to the earliest time the key may have been compromised, accepting that unanchored legitimate posts after that point become `unverified`.
+- **Physical seizure of the master seed.** Standby roots protect against losing a signer app (`Root_k`), not against losing `pq_seed` (and the standby seed, if separate). Whoever seizes the offline seed(s) controls the remaining standby chain and can rotate, revoke the owner's devices and impersonate the owner with follower continuity intact — the same failure mode as a seized `nsec`, except upgraded clients trust the continuity.
 - **An npub can't be re-bound after total loss.** The earliest claim to an npub wins, so an owner who loses both the seed and the signer holding the current root can't bind the same npub to a new identity.
 - **Withheld states.** A host or network attacker can withhold newer states from an isolated client. Mandatory `exp` on classical keys bounds the damage.
 
@@ -528,6 +548,7 @@ Legacy clients remain vulnerable indefinitely; `exp`, `hot_min`, revocations and
 - **[nips#1971](https://github.com/nostr-protocol/nips/issues/1971)** (NIP-44 post-quantum security): Phase 1 addresses key derivation, discovery and hybrid encryption.
 - **[PR #2434](https://github.com/nostr-protocol/nips/pull/2434)** (post-quantum identity keys): shares the sibling BIP-39 derivation and proof-of-possession reasoning, but uses ML-KEM-1024 combined with NIP-44 ECDH and ML-DSA-87. This NIP uses standard X-Wing, a hash-based root, a permanent `pq_id` with a standby chain, rotatable hot keys, expiry/sunset and OTS anchoring.
 - **[PR #2575](https://github.com/nostr-protocol/nips/pull/2575)** (NIP-81, stateless PQ event signatures): the off-curve `pq_id` construction comes from it. Its `"v1:"` `sig` container is a candidate for the Phase 3 envelope, with a key-state-bound suite added for rotatable identities.
+- **[PR #2586](https://github.com/nostr-protocol/nips/pull/2586)** (PQAI): minimal one-time two-way `npub` → `slh-dsa-sha2-256s` attestation with NIP-03 v2 OTS, without rotation, revocation or encryption.
 - **[PR #2185](https://github.com/nostr-protocol/nips/pull/2185)** (ML-DSA-44 event signatures): overlaps Phases 2–3 and should be reconciled on signature encoding.
 - **[PR #2424](https://github.com/nostr-protocol/nips/pull/2424)** (NIP-A1, key set declaration): shares the mutual-consent principle that prevents unilateral key hijacking.
 - **[PR #2567](https://github.com/nostr-protocol/nips/pull/2567)** (Tabula Rasa): a clean-break binary protocol with a cutoff date, as an alternative to phased migration.
